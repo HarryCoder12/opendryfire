@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- OpenDryFire: a bullseye with crosshair ticks and a laser beam ending in a glowing red dot.
+     Everything important sits inside the 66 dp adaptive-icon safe zone (radius 33 around 54,54). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <!-- rings -->
+    <path android:strokeColor="#FFE9E9EE" android:strokeWidth="3"
+        android:pathData="M27,54a27,27 0 1,0 54,0a27,27 0 1,0 -54,0" />
+    <path android:strokeColor="#FFE9E9EE" android:strokeWidth="3"
+        android:pathData="M36,54a18,18 0 1,0 36,0a18,18 0 1,0 -36,0" />
+    <path android:fillColor="#FFE9E9EE"
+        android:pathData="M45,54a9,9 0 1,0 18,0a9,9 0 1,0 -18,0" />
+    <!-- crosshair ticks -->
+    <path android:strokeColor="#FFE9E9EE" android:strokeWidth="3" android:strokeLineCap="round"
+        android:pathData="M54,20v7M54,81v7M20,54h7M81,54h7" />
+    <!-- laser beam, fading in from the shooter's side -->
+    <path android:strokeWidth="2.5" android:strokeLineCap="round" android:pathData="M24,84L61,47">
+        <aapt:attr name="android:strokeColor">
+            <gradient android:type="linear" android:startX="24" android:startY="84" android:endX="61" android:endY="47"
+                android:startColor="#00FF3B3B" android:endColor="#FFFF3B3B" />
+        </aapt:attr>
+    </path>
+    <!-- glow -->
+    <path android:pathData="M45,47a16,16 0 1,0 32,0a16,16 0 1,0 -32,0">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="radial" android:centerX="61" android:centerY="47" android:gradientRadius="16"
+                android:startColor="#CCFF3B3B" android:centerColor="#44FF3B3B" android:endColor="#00FF3B3B" />
+        </aapt:attr>
+    </path>
+    <!-- dot with a hot core -->
+    <path android:fillColor="#FFFF3B3B" android:pathData="M56,47a5,5 0 1,0 10,0a5,5 0 1,0 -10,0" />
+    <path android:fillColor="#FFFFE4E4" android:pathData="M59,47a2,2 0 1,0 4,0a2,2 0 1,0 -4,0" />
+</vector>

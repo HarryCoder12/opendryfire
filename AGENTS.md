@@ -1,0 +1,90 @@
+# AGENTS.md: map of OpenDryFire for coding agents (and humans)
+
+Read this first. It tells you where things live, how to build and test, and which rules to keep.
+
+## Toolchain
+
+```bash
+export JAVA_HOME=~/odf-toolchain/jdk ANDROID_HOME=~/odf-toolchain/android-sdk   # always, in every shell
+./gradlew :core:test                    # fast (~1 min). Run after any :core change.
+./gradlew :app:testDebugUnitTest        # Robolectric UI smoke tests (app/src/test/.../AppSmokeTest.kt)
+./gradlew :app:lintRelease :app:assembleRelease :app:assembleDebug   # release also runs verifyPermissions
+```
+
+- There is no emulator (no KVM). UI behaviour is verified with Robolectric and Compose UI tests. The camera does not exist there, so the "no camera" path is tested.
+- Do not use `sudo`. The JDK and SDK live in `~/odf-toolchain/`.
+- `corpus/raw/` holds real phone videos. It is git-ignored for privacy; never commit it.
+
+## Modules
+
+| Path | What | Android? |
+|---|---|---|
+| `core/` | All algorithms. Pure Kotlin, unit-tested with synthetic data. **Put new logic here when it can live here.** | no |
+| `app/` | Android shell: Camera2, AudioTrack/AudioRecord, Room, DataStore, Compose UI | yes |
+| `tools/detector-cli/` | Runs `:core` on `.odfclip` recordings: `run`, `profile`, `fuse`, `bench` | no |
+| `tools/video_to_odfclip.py` | mp4 → `.odfclip` (OpenCV). Use `--fps` for slow-motion files. | – |
+| `docs/` | The spec (see below). Decisions are numbered (D*, T*, R*, U*, N*, US-*). Cite them in code comments. | – |
+
+## `core/src/main/kotlin/io/github/opendryfire/core/`
+
+| Package / file | Contents |
+|---|---|
+| `detect/ShotDetector.kt` | **The laser detector.** It works on a ROI per frame and keeps a slow luma background `bg` and V-chroma background `bgV`. The threshold is local: `T = clamp(tAbs·(bg+10)/70, tAbsDark, tAbs)` and ≥ 6·noise, so dots on black paper count. The colour gate is a V rise over `bgV`. Candidates are clustered into tracks, and fragments of one dot in the same frame merge. It estimates sub-frame onset time with rolling-shutter correction and masks blinkers and static lights. It emits `DetectorEvent`s. |
+| `detect/Profiles.kt` | `DetectorConfig` (all thresholds; defaults tuned on real Pixel 8a footage), `LaserProfile`, `Calibration`, `DetectorConfig.from(profile, plan, calibration)`, `.sensitive()` |
+| `detect/Profiler.kt` | `PulseProfiler` (red and green colour-gated detectors; picks the colour that sees more pulses) and `SensitivityCalibrator` (3 test shots → `Calibration`; shots on black are normalised by background) |
+| `detect/ExposurePlanner.kt` | Stream/fps choice, manual exposure/ISO plan, mains-flicker handling, `verdict()` (laser compatibility) |
+| `detect/Vision.kt` | `MarkerSnapper` (tap → snap onto an ArUco marker or sheet corner), `MovementMonitor`/`MovementReference` (target-moved check) |
+| `detect/Frames.kt` | `FrameView` interface (luma rows + V rows), `FrameMeta`, `ArrayFrame` |
+| `audio/ClickDetector.kt` | Trigger-click detector (D18): 2.5 kHz high-pass, 1 ms RMS blocks, log noise floor; onset SNR ≥ 6 and a 3× rise; decay ≤ 80 ms; high-band share ≥ 0.35 |
+| `audio/ShotAudioFusion.kt` | Matches clicks to camera shots. It learns the audio↔camera offset (median ± MAD) and emits `AudioVerdict` (Heard / NotHeard / HeardNotSeen). It ignores the app's own beeps (`onSelfSound`). |
+| `geometry/Geometry.kt` | `Homography` (DLT), `SetupQuality` (px/mm, view angle), `GroupStats` |
+| `target/` | `TargetDefinition` (drawing ops, zones, markers, sheet), `BuiltInTargets` (incl. ArUco bits), `Scoring.kt` (`Scorers.forTarget`), `TargetPlacement` (sheet mm ↔ real mm at print scale), `TargetJson` |
+| `drill/` | `DrillDefinition`/`BuiltInDrills`. `DrillReducer` is a pure state machine `(state, event) → (state, effects)`: beeps, ticks, string results, false starts, par. |
+| `clip/OdfClip.kt` | `.odfclip` reader/writer (header JSON + zlib luma/V ROI frames) |
+| `sim/` | `SyntheticScene` (paper, black discs, shadows, pulses, noise) and `SyntheticAudio` (clicks, speech, beeps, thumps). Tests and `bench` use them. |
+| `common/Common.kt` | `Vec2`, `IntRect`, `SeededRandom`, small math |
+
+Tests are in `core/src/test/.../` (`DetectorTest`, `AudioTest`, `GeometryTest`, `TargetTest`, `DrillReducerTest`, `PlannerAndVisionTest`).
+
+## `app/src/main/kotlin/io/github/opendryfire/`
+
+| File | Contents |
+|---|---|
+| `AppContainer.kt` | Manual DI: db, settings, sessions, clocks, cameras, hardware-key flow (`captureVolumeKeys`). `Context.container`. |
+| `MainActivity.kt` | Volume-key capture, `Routes`, `OdfNavHost` (Compose Navigation), theme from settings |
+| `camera/Camera.kt` | `AndroidClocks` (everything is CLOCK_BOOTTIME ns), `CameraRepository` (capabilities), `CameraController`. The controller uses one YUV ImageReader on its own HandlerThread; frames go synchronously to a sink and close right after, so **copy what you keep**. It has two capture modes, `Auto` and `Detection(plan)`. `ImageFrameView` honours row and pixel strides. |
+| `audio/Audio.kt` | `TimerAudio` (ramped beeps; `play()` returns the real output BOOTTIME), `Haptics`, `MicClickSource` (AudioRecord UNPROCESSED / VOICE_RECOGNITION → `ClickDetector`) |
+| `session/SessionController.kt` | **The live session ViewModel.** Phases: STARTING → FRAMING → MARKING → CHECKS → LIVE → FINISHED/ERROR. Threads: `onFrame` runs on the camera thread (detection, preview, movement, clip). Every state change runs on the single `odf-session` thread (`scope`). The UI only reads `state`. It handles DB writes, drill dispatch, mic fusion, quick start and lifecycle (camera and mic released in the background). |
+| `data/Db.kt` | Room entities (Session, StringRun, Shot, Setup), DAOs, `SessionRepository` |
+| `data/Settings.kt` | `AppSettings` and `SettingsRepository` (DataStore). **To add a setting:** add a field + key + read/write here, then a row in `SettingsScreens.kt`. |
+| `render/TargetRenderer.kt` | Draws targets and ArUco markers with android.graphics (screen and PDF). `TargetPrinter` handles the system print dialog. |
+| `ui/theme/` | `OdfIcons` (custom stroke icons; no material-icons-extended, to keep the APK small), `Theme.kt` (colours, Okabe–Ito shot colours) |
+| `ui/components/Components.kt` | `TargetView` (rendered target with hits), `StatTile`, `ActionCard`, `TopBar`, `ChecklistRowView` |
+| `ui/screens/` | `HomeScreens.kt` (onboarding/safety, home, new session, history, targets, drills, help), `SessionScreen.kt` (framing, marking, checks, live, range layout), `SummaryScreen.kt` (stats, shot editor, CSV export), `SettingsScreens.kt` (settings + diagnostics), `ProfilerScreen.kt` |
+
+Resources: `res/drawable/ic_launcher_*.xml` (adaptive and monochrome launcher icon), `res/xml/` (FileProvider paths =
+`cache/exports/` only, no-backup rules, no-cleartext network config).
+
+## Docs (`docs/`)
+
+| File | Use it for |
+|---|---|
+| `REQUIREMENTS.md` | What and why: numbered requirements, decisions table, prior art (§10), measured pulse data |
+| `USER_SCENARIOS.md` | US-xx user flows; the acceptance view |
+| `IMPLEMENTATION_PLAN.md` | Algorithms in detail: detection table §5, exposure §4, timing §3.3, audio §9.4, security §11 |
+| `UI_SPEC.md` | Screens SCR-xx, texts, layouts |
+| `CODE_STRUCTURE.md` | The intended class structure. The implementation is a simplified subset; when they differ, the code wins. |
+| `DEVICE_PORTING.md` | Everything device-specific (audio offset, timestamps, strides, fps, OIS…) and the bring-up procedure for a new phone |
+
+## Rules to keep
+
+1. **Permissions:** only CAMERA, RECORD_AUDIO (opt-in) and VIBRATE. `verifyPermissions` in `app/build.gradle.kts`
+   fails the build otherwise. Never add INTERNET; the manifest also strips common ones with `tools:node="remove"`.
+2. Audio and frames are processed in memory and never stored, except a user-requested debug clip in `cache/exports/`.
+3. Do not block the camera thread. Do heavy or async work through `scope.launch` (session thread) and copy frames first.
+4. One timebase: CLOCK_BOOTTIME ns everywhere (`AndroidClocks`).
+5. Detector changes: run `:core:test` and `detector-cli bench`. If you have the real clips in `corpus/raw`, convert
+   and `run` them too. Expected: 5/5 shots on vid1 and vid2, 0 false positives.
+6. Keep the APK small: no new heavy libraries (CameraX, OpenCV, icon packs) without a strong reason. Release ≈ 1.8 MB.
+7. Every source file starts with `// SPDX-License-Identifier: GPL-3.0-or-later`.
+8. Write user-facing texts in plain, short English. Each screen offers a way back; there are no dead ends (the smoke tests check this).

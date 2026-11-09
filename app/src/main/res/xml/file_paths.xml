@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only the exports cache folder is ever shared (IMPLEMENTATION_PLAN §11.2). -->
+<paths>
+    <cache-path name="exports" path="exports/" />
+</paths>

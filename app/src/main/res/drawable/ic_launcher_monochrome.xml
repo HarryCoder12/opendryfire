@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Themed-icon silhouette (Android 13+): rings, ticks and the dot. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:strokeColor="#FF000000" android:strokeWidth="3" android:pathData="M27,54a27,27 0 1,0 54,0a27,27 0 1,0 -54,0" />
+    <path android:strokeColor="#FF000000" android:strokeWidth="3" android:pathData="M36,54a18,18 0 1,0 36,0a18,18 0 1,0 -36,0" />
+    <path android:strokeColor="#FF000000" android:strokeWidth="3" android:strokeLineCap="round" android:pathData="M54,20v7M54,81v7M20,54h7M81,54h7" />
+    <path android:fillColor="#FF000000" android:pathData="M55,47a6,6 0 1,0 12,0a6,6 0 1,0 -12,0" />
+</vector>

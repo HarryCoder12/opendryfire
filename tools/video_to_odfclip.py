@@ -1,0 +1,43 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Convert an ordinary phone video (e.g. a slow-motion recording) into an .odfclip for detector-cli.
+
+usage: python3 video_to_odfclip.py input.mp4 output.odfclip [--fps 240] [--roi x,y,w,h] [--max-width 960]
+
+Requires opencv-python (pip install opencv-python-headless). Timestamps are synthesized from the
+frame rate (stock camera videos carry no exposure metadata), so timings are approximate.
+"""
+import argparse, json, struct, zlib, sys
+import cv2
+
+p = argparse.ArgumentParser()
+p.add_argument("input"); p.add_argument("output")
+p.add_argument("--fps", type=float, default=None, help="capture fps (slow-motion files often report playback fps)")
+p.add_argument("--roi", default=None); p.add_argument("--max-width", type=int, default=960)
+a = p.parse_args()
+cap = cv2.VideoCapture(a.input)
+if not cap.isOpened(): sys.exit("cannot open video")
+fps = a.fps or cap.get(cv2.CAP_PROP_FPS) or 30.0
+ok, frame = cap.read()
+if not ok: sys.exit("no frames")
+scale = min(1.0, a.max_width / frame.shape[1])
+def prep(f):
+    if scale < 1.0: f = cv2.resize(f, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    return cv2.cvtColor(f, cv2.COLOR_BGR2YCrCb)
+ycc = prep(frame); H, W = ycc.shape[:2]
+x, y, w, h = map(int, a.roi.split(",")) if a.roi else (0, 0, W - W % 2, H - H % 2)
+hdr = json.dumps({"version": 1, "device": "video-import", "roi": {"left": x, "top": y, "right": x + w, "bottom": y + h},
+                  "fps": int(round(fps)), "notes": f"imported from {a.input}"}).encode()
+frame_ns = int(1e9 / fps)
+with open(a.output, "wb") as out:
+    out.write(struct.pack(">iii", 0x4F444643, 1, len(hdr))); out.write(hdr)
+    i = 0
+    while ok:
+        ycc = prep(frame)
+        Y = ycc[y:y + h, x:x + w, 0].tobytes()
+        Cr = cv2.resize(ycc[y:y + h, x:x + w, 1], ((w + 1) // 2, (h + 1) // 2), interpolation=cv2.INTER_AREA).tobytes()
+        comp = zlib.compress(Y + Cr, 1)
+        out.write(struct.pack(">qqqqiii", i * frame_ns, frame_ns, frame_ns, 0, 100, h, len(comp))); out.write(comp)
+        i += 1
+        ok, frame = cap.read()
+print(f"wrote {i} frames {w}x{h} at {fps:.1f} fps → {a.output}")
