@@ -6,6 +6,10 @@ import io.github.opendryfire.core.common.RandomSource
 /**
  * Pure drill state machine (IMPLEMENTATION_PLAN §9). All time values are ns on one clock.
  * The caller executes the effects (beeps, speech, tick scheduling, persistence).
+ *
+ * [settleMs]: shots may arrive this long after they happened (D18b holds each shot until its trigger click is
+ * heard). A string then closes on a time limit or idle end only this much later, so a late shot that happened
+ * before the deadline still counts; one that happened after it is EXTRA. Par beeps are never delayed.
  */
 class DrillReducer(
     val drill: DrillDefinition,
@@ -13,8 +17,10 @@ class DrillReducer(
     private val autoRepeatDelayMs: Long? = null,
     private val makeReadyMs: Long = 1500,
     private val firstShotTimeoutMs: Long = 10_000,
+    private val settleMs: Long = 0,
 ) {
     private val ms = 1_000_000L
+    private val settleNs get() = settleMs * ms
     private val results = ArrayList<StringResult>()
 
     fun reduce(state: DrillState, event: DrillEvent): Pair<DrillState, List<DrillEffect>> {
@@ -109,9 +115,9 @@ class DrillReducer(
             fx += DrillEffect.PlayBeep(BeepKind.PAR)
             s = s.copy(parsPlayed = s.parsPlayed + 1)
         }
-        if (spec.timeLimitMs != null && now >= s.startNs + spec.timeLimitMs * ms) return finishString(s, now, fx)
+        if (spec.timeLimitMs != null && now >= s.startNs + spec.timeLimitMs * ms + settleNs) return finishString(s, now, fx)
         val idleEnd = idleDeadline(spec, s)
-        if (idleEnd != null && now >= idleEnd) return finishString(s, now, fx)
+        if (idleEnd != null && now >= idleEnd + settleNs) return finishString(s, now, fx)
         return s
     }
 
@@ -126,8 +132,8 @@ class DrillReducer(
 
     private fun scheduleRunningTicks(spec: StringSpec, start: Long, now: Long, fx: MutableList<DrillEffect>) {
         spec.parTimesMs.forEach { fx += DrillEffect.ScheduleTick(start + it * ms) }
-        spec.timeLimitMs?.let { fx += DrillEffect.ScheduleTick(start + it * ms) }
-        if (spec.start !is StartSignal.Manual) fx += DrillEffect.ScheduleTick(start + maxOf(firstShotTimeoutMs, spec.endAfterIdleMs ?: 0) * ms)
+        spec.timeLimitMs?.let { fx += DrillEffect.ScheduleTick(start + it * ms + settleNs) }
+        if (spec.start !is StartSignal.Manual) fx += DrillEffect.ScheduleTick(start + maxOf(firstShotTimeoutMs, spec.endAfterIdleMs ?: 0) * ms + settleNs)
         @Suppress("UNUSED_VARIABLE") val unused = now
     }
 
@@ -154,12 +160,17 @@ class DrillReducer(
         }
         is DrillState.Running -> {
             val spec = drill.spec(state.stringIndex)
+            val idleEnd = idleDeadline(spec, state)
             if (shot.tNs < state.startNs && !state.manualStart) {
                 fx += DrillEffect.FlagShot(shot.shotId, ShotFlag.EARLY)
                 state.copy(early = state.early + 1)
+            } else if ((spec.timeLimitMs != null && shot.tNs > state.startNs + spec.timeLimitMs * ms) || (idleEnd != null && shot.tNs > idleEnd)) {
+                // Arrived late (settle time) but happened after the string had ended.
+                fx += DrillEffect.FlagShot(shot.shotId, ShotFlag.EXTRA)
+                state
             } else {
                 val s = state.copy(shots = state.shots + shot)
-                spec.endAfterIdleMs?.let { fx += DrillEffect.ScheduleTick(shot.tNs + it * ms) }
+                spec.endAfterIdleMs?.let { fx += DrillEffect.ScheduleTick(shot.tNs + it * ms + settleNs) }
                 if (spec.shots != null && s.shots.size >= spec.shots) finishString(s, shot.tNs, fx) else s
             }
         }

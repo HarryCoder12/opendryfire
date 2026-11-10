@@ -70,11 +70,12 @@ class AudioTest {
     }
 
     @Test fun silentSetupNeverFlagsShots() {
-        // Far away / microphone muted: no clicks at all → no NotHeard noise, shots are untouched.
+        // Far away / microphone muted: no clicks at all → every shot gets an unexpected NotHeard (no confidence
+        // change), nothing else.
         val f = ShotAudioFusion()
         (1..5).forEach { f.onShot(it.toLong(), it * 1000 * ms, 8 * ms) }
         val out = (0L..8000L step 50).flatMap { f.advance(it * ms) }
-        assertTrue(out.isEmpty())
+        assertEquals((1L..5L).map { AudioVerdict.NotHeard(it, expected = false) }, out)
     }
 
     @Test fun ownBeepIsNotAClick() {
@@ -92,6 +93,6 @@ class AudioTest {
         (1..4).forEach { f.onShot(it.toLong(), it * 1000 * ms, 8 * ms); f.onClick(click(it * 1000L + 150)) }
         f.onShot(5, 5000 * ms, 8 * ms)
         val out = (0L..8000L step 50).flatMap { f.advance(it * ms) }
-        assertEquals(listOf(5L), out.filterIsInstance<AudioVerdict.NotHeard>().map { it.shotId })
+        assertEquals(listOf(5L), out.filterIsInstance<AudioVerdict.NotHeard>().filter { it.expected }.map { it.shotId })
     }
 }

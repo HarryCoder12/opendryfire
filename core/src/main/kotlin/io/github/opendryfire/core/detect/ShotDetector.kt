@@ -27,7 +27,7 @@ data class PixelShot(
     val confidence: Double,
 )
 
-enum class CancelReason { STATIC_LIGHT, LIGHTING_CHANGE, BLINKER }
+enum class CancelReason { STATIC_LIGHT, LIGHTING_CHANGE, BLINKER, MOTION }
 
 sealed interface DetectorEvent {
     /** Provisional, emitted on the first frame of a pulse for low latency (D9). */
@@ -46,6 +46,8 @@ class DetectorStats {
     var lastCandidates: Int = 0; internal set
     var medianNoise: Double = 0.0; internal set
     var lastBlobs: Int = 0; internal set
+    /** Spots rejected by the motion, many-spots and covered guards (D16d). */
+    var motionRejected: Long = 0; internal set
 }
 
 /**
@@ -85,8 +87,25 @@ class ShotDetector(
     private var suppressUntilNs = Long.MIN_VALUE
     private var fastBaselineUntilNs = Long.MIN_VALUE
     private var nextId = 1L
+    /** Usual mean luma of the ROI, for the covered guard (D16d). */
+    private var usualMean = -1.0
 
-    private class Blob(val area: Int, val cx: Double, val cy: Double, val energy: Double, val peakLuma: Int, val peakDelta: Int, val peakColor: Int, val meanCr: Double)
+    private val tAbsF = config.tAbs.toFloat()
+    private val tDarkF = config.tAbsDark.toFloat()
+    private val refScale = 1f / (config.referenceLuma + 10)
+    private val noiseKF = config.noiseK.toFloat()
+
+    /** Luma-change threshold at pixel [i]: local (dark areas reflect less laser light) and ≥ noiseK × noise. */
+    private fun thresholdAt(i: Int): Float {
+        var t = tAbsF * (bg[i] + 10f) * refScale
+        if (t > tAbsF) t = tAbsF
+        if (t < tDarkF) t = tDarkF
+        val n = noiseKF * noise[i]
+        return if (n > t) n else t
+    }
+
+    /** [ringChange]: fraction of the ring around the spot that changed too (motion, not a laser; D16d). */
+    private class Blob(val area: Int, val cx: Double, val cy: Double, val energy: Double, val peakLuma: Int, val peakDelta: Int, val peakColor: Int, val meanCr: Double, val ringChange: Double)
 
     private class Track(val id: Long, val firstTs: Long, val onsetNs: Long, val uncertaintyNs: Long) {
         var lastTs = firstTs
@@ -96,6 +115,8 @@ class ShotDetector(
         var peakLuma = 0; var peakDelta = 0; var peakColor = 0; var maxArea = 0
         var sumCr = 0.0
         var isStatic = false
+        /** Ring change (D16d) of the frame with the strongest rise: a pulse that started mid-frame is judged lit. */
+        var peakRing = 0.0
         val pos get() = Vec2(sumXE / sumE, sumYE / sumE)
         var maskRadius = 0.0
     }
@@ -109,7 +130,7 @@ class ShotDetector(
     val stats = DetectorStats()
 
     fun reset() {
-        frameCount = 0; prevMeanLuma = -1.0; tracks.clear(); recent.clear(); prevTs = Long.MIN_VALUE
+        frameCount = 0; prevMeanLuma = -1.0; usualMean = -1.0; tracks.clear(); recent.clear(); prevTs = Long.MIN_VALUE
         dynMask.fill(false); blinkerMasks.clear()
     }
 
@@ -150,22 +171,12 @@ class ShotDetector(
         nCand = 0
         stamp++
         var sum = 0L
-        val tAbs = config.tAbs.toFloat()
-        val tDark = config.tAbsDark.toFloat()
-        val refScale = 1f / (config.referenceLuma + 10)
-        val k = config.noiseK.toFloat()
         for (i in 0 until w * h) {
             val yv = yBuf[i].toInt() and 0xFF
             sum += yv
-            val b = bg[i]
-            val d = yv - b
-            val nz = noise[i]
-            // Dark (black ring) areas reflect much less laser light: scale the absolute threshold with the background.
-            var tLocal = tAbs * (b + 10f) * refScale
-            if (tLocal > tAbs) tLocal = tAbs
-            if (tLocal < tDark) tLocal = tDark
-            val thr = if (k * nz > tLocal) k * nz else tLocal
-            if (d > thr && (mask == null || !mask[i]) && !dynMask[i]) {
+            val d = yv - bg[i]
+            // Dark (black ring) areas reflect much less laser light: the threshold scales with the background.
+            if (d > thresholdAt(i) && (mask == null || !mask[i]) && !dynMask[i]) {
                 if (nCand == candidates.size) candidates = candidates.copyOf(nCand * 2)
                 candidates[nCand++] = i
                 candStamp[i] = stamp
@@ -174,6 +185,11 @@ class ShotDetector(
         val mean = sum.toDouble() / (w * h)
         stats.lastMeanLuma = mean
         stats.lastCandidates = nCand
+        // Covered guard (D16d): a hand over the lens or the target makes the picture much darker than usual. The
+        // usual brightness follows slowly (≈3 s), so a light switched off stops blocking shots after a few seconds.
+        if (usualMean < 0) usualMean = mean
+        val covered = mean < config.coveredFraction * usualMean
+        usualMean += (mean - usualMean) * (1.0 - exp(-dt / 3e9))
 
         // Stage 3: global change guard.
         val globalChange = nCand > config.globalChangeFraction * w * h ||
@@ -236,7 +252,8 @@ class ShotDetector(
                 t.missed++
             }
         }
-        val suppressed = ts < suppressUntilNs
+        val suppressed = ts < suppressUntilNs || covered
+        val born = ArrayList<Track>(2)
         for (bi in blobs.indices) {
             if (matched[bi]) continue
             val b = blobs[bi]
@@ -249,12 +266,18 @@ class ShotDetector(
             if (near != null) { addToTrack(near, b, ts); continue }
             if (recent.any { it.pos.distanceTo(pos) < max(config.minSeparationPx, 10.0) && ts - it.endNs < config.cooldownNs }) continue
             if (blinkerMasks.any { it.first.distanceTo(pos) < it.second }) continue
+            // Obvious motion is dropped at once; the rest is judged on the pulse's strongest frame (finishTrack).
+            if (b.ringChange > 2 * config.ringChangeFraction) { stats.motionRejected++; continue }
             val rowStart = rowStartNs(m, b.cy)
             val t = Track(nextId++, ts, rowStart + m.exposureNs / 2, max(m.exposureNs, m.frameDurationNs) / 2)
             addToTrack(t, b, ts)
             tracks += t
-            events += DetectorEvent.ShotStarted(t.id, toFrame(pos), t.onsetNs)
+            born += t
         }
+        // One laser makes one spot; several new spots at once are sensor noise (dark picture) or motion.
+        if (born.size > config.maxNewSpotsPerFrame) {
+            tracks.removeAll(born.toSet()); stats.motionRejected += born.size
+        } else for (t in born) events += DetectorEvent.ShotStarted(t.id, toFrame(t.pos), t.onsetNs)
 
         // Static lights and finished tracks.
         val it = tracks.iterator()
@@ -285,6 +308,12 @@ class ShotDetector(
     private fun finishTrack(t: Track, m: FrameMeta, events: MutableList<DetectorEvent>) {
         val duration = (t.lastTs - t.firstTs) + m.exposureNs
         val pos = t.pos
+        if (t.peakRing > config.ringChangeFraction) {
+            // Something moved around the spot at its brightest: a hand, sleeve or body, not a laser.
+            stats.motionRejected++
+            events += DetectorEvent.ShotCancelled(t.id, CancelReason.MOTION)
+            return
+        }
         // Blinker detection: ≥4 events at the same spot (≤1.5 px) with regular intervals (±10 %) and durations (±15 %).
         val spread = config.blinkerMaxSpreadPx
         val same = recent.filter { it.pos.distanceTo(pos) <= spread } + Recent(t.id, pos, t.onsetNs, t.lastTs, duration)
@@ -323,6 +352,7 @@ class ShotDetector(
         t.lastTs = ts; t.missed = 0
         if (newFrame) { t.frames++; t.sumCr += b.meanCr }
         t.sumE += b.energy; t.sumXE += b.cx * b.energy; t.sumYE += b.cy * b.energy
+        if (b.peakDelta > t.peakDelta) t.peakRing = b.ringChange
         t.peakLuma = max(t.peakLuma, b.peakLuma); t.peakDelta = max(t.peakDelta, b.peakDelta)
         t.peakColor = max(t.peakColor, b.peakColor); t.maxArea = max(t.maxArea, b.area)
     }
@@ -388,9 +418,32 @@ class ShotDetector(
             // Partial exposures (pulse split over frames) scale chroma with luma, so the colour gate scales too.
             val requiredColor = maxOf(config.minColor.toDouble(), minOf(config.tColor.toDouble(), config.minColorRatio * peakDelta))
             if (!config.anyColor && peakColor < requiredColor) continue
-            out += Blob(area, sx / e, sy / e, e, peakLuma, peakDelta, peakColor, if (crN > 0) crSum / crN else 0.0)
+            out += Blob(area, sx / e, sy / e, e, peakLuma, peakDelta, peakColor, if (crN > 0) crSum / crN else 0.0, ringChange(sx / e, sy / e, area, peakDelta))
         }
         return out
+    }
+
+    /**
+     * Mean luma change in the ring around a spot (2·r+3 … +max(6, 2·r) px, r = spot radius), relative to the spot's
+     * own rise. A laser lights a spot on a still background (≈0.05); a hand, sleeve or body changes the surroundings
+     * as much as the spot (≥0.5). Lit pixels (the dot's glow, a second fragment) are left out. The shooter's still
+     * shadow does not count: the background has absorbed it.
+     */
+    private fun ringChange(cx: Double, cy: Double, area: Int, peakDelta: Int): Double {
+        val rb = kotlin.math.sqrt(area / Math.PI)
+        val r1 = 2 * rb + 3; val r2 = r1 + max(6.0, 2 * rb)
+        val x0 = (cx - r2).toInt().coerceAtLeast(0); val x1 = (cx + r2).toInt().coerceAtMost(w - 1)
+        val y0 = (cy - r2).toInt().coerceAtLeast(0); val y1 = (cy + r2).toInt().coerceAtMost(h - 1)
+        var n = 0; var sum = 0.0
+        for (y in y0..y1) for (x in x0..x1) {
+            val r = hypot(x - cx, y - cy)
+            if (r < r1 || r > r2) continue
+            val i = y * w + x
+            if ((mask != null && mask[i]) || candStamp[i] == stamp) continue
+            n++
+            sum += abs((yBuf[i].toInt() and 0xFF) - bg[i])
+        }
+        return if (n < 8 || peakDelta <= 0) 0.0 else sum / n / peakDelta
     }
 
     private fun maskedAreaLit(p: Vec2, r: Double): Boolean {

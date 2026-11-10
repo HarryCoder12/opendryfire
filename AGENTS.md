@@ -22,14 +22,14 @@ export JAVA_HOME=~/odf-toolchain/jdk ANDROID_HOME=~/odf-toolchain/android-sdk   
 | `core/` | All algorithms. Pure Kotlin, unit-tested with synthetic data. **Put new logic here when it can live here.** | no |
 | `app/` | Android shell: Camera2, AudioTrack/AudioRecord, Room, DataStore, Compose UI | yes |
 | `tools/detector-cli/` | Runs `:core` on `.odfclip` recordings and photos: `run`, `profile`, `fuse`, `bench`, `track`, `dots`, `dotsbench` | no |
-| `tools/video_to_odfclip.py` | mp4 → `.odfclip` (OpenCV). Use `--fps` for slow-motion files. | – |
+| `tools/video_to_odfclip.py` | mp4 → `.odfclip` (OpenCV). Use `--fps` for slow-motion files. Frame times come from the video's own timestamps (phones skip frames; counting frames shifted vid4's clock by 0.2 s). | – |
 | `docs/` | The spec (see below). Decisions are numbered (D*, T*, R*, U*, N*, US-*). Cite them in code comments. | – |
 
 ## `core/src/main/kotlin/io/github/opendryfire/core/`
 
 | Package / file | Contents |
 |---|---|
-| `detect/ShotDetector.kt` | **The laser detector.** It works on a ROI per frame and keeps a slow luma background `bg` and V-chroma background `bgV`. The threshold is local: `T = clamp(tAbs·(bg+10)/70, tAbsDark, tAbs)` and ≥ 6·noise, so dots on black paper count. The colour gate is a V rise over `bgV`. Candidates are clustered into tracks, and fragments of one dot in the same frame merge. It estimates sub-frame onset time with rolling-shutter correction and masks blinkers and static lights. It emits `DetectorEvent`s. |
+| `detect/ShotDetector.kt` | **The laser detector.** It works on a ROI per frame and keeps a slow luma background `bg` and V-chroma background `bgV`. The threshold is local: `T = clamp(tAbs·(bg+10)/70, tAbsDark, tAbs)` and ≥ 6·noise, so dots on black paper count. The colour gate is a V rise over `bgV`. Candidates are clustered into tracks, and fragments of one dot in the same frame merge. It estimates sub-frame onset time with rolling-shutter correction and masks blinkers and static lights. It emits `DetectorEvent`s. Motion guard (D16d): a spot whose surrounding ring changed by > 15 % of its rise is a hand/sleeve, not a laser; > 2 new spots per frame are noise; nothing counts while the ROI is < 25 % of its usual brightness. |
 | `detect/Profiles.kt` | `DetectorConfig` (all thresholds; defaults tuned on real Pixel 8a footage), `LaserProfile`, `Calibration`, `DetectorConfig.from(profile, plan, calibration)`, `.sensitive()` |
 | `detect/Profiler.kt` | `PulseProfiler` (red and green colour-gated detectors; picks the colour that sees more pulses) and `SensitivityCalibrator` (3 test shots → `Calibration`; shots on black are normalised by background) |
 | `detect/ExposurePlanner.kt` | Stream/fps choice, manual exposure/ISO plan, mains-flicker handling, `verdict()` (laser compatibility) |
@@ -38,7 +38,7 @@ export JAVA_HOME=~/odf-toolchain/jdk ANDROID_HOME=~/odf-toolchain/android-sdk   
 | `detect/AutoRegistration.kt` | Orders found points TL,TR,BR,BL as the user sees them, turns the dot spacing to match the picture, finds the bull between the dots |
 | `detect/Frames.kt` | `FrameView` interface (luma rows + V rows), `FrameMeta`, `ArrayFrame` |
 | `audio/ClickDetector.kt` | Trigger-click detector (D18): 2.5 kHz high-pass, 1 ms RMS blocks, log noise floor; onset SNR ≥ 6 and a 3× rise; decay ≤ 80 ms; high-band share ≥ 0.35 |
-| `audio/ShotAudioFusion.kt` | Matches clicks to camera shots. It learns the audio↔camera offset (median ± MAD) and emits `AudioVerdict` (Heard / NotHeard / HeardNotSeen). It ignores the app's own beeps (`onSelfSound`). |
+| `audio/ShotAudioFusion.kt` | Matches clicks to camera shots. It learns the audio↔camera offset (median ± MAD) and emits `AudioVerdict` (Heard / NotHeard / HeardNotSeen). It ignores the app's own beeps (`onSelfSound`). Every shot gets a verdict in onset order (`NotHeard.expected` says whether clicks are reliable yet), so the session can hold shots for D18b. |
 | `geometry/Geometry.kt` | `Homography` (DLT), `SetupQuality` (px/mm, view angle), `GroupStats` |
 | `target/` | `TargetDefinition` (drawing ops, zones, markers, sheet), `BuiltInTargets` (incl. ArUco bits), `Scoring.kt` (`Scorers.forTarget`), `TargetPlacement` (sheet mm ↔ real mm at print scale), `TargetJson` |
 | `drill/` | `DrillDefinition`/`BuiltInDrills`. `DrillReducer` is a pure state machine `(state, event) → (state, effects)`: beeps, ticks, string results, false starts, par. |
@@ -57,7 +57,7 @@ Tests are in `core/src/test/.../` (`DetectorTest`, `AudioTest`, `GeometryTest`, 
 | `camera/Camera.kt` | `AndroidClocks` (everything is CLOCK_BOOTTIME ns), `CameraRepository` (capabilities), `CameraController`. The controller uses one YUV ImageReader on its own HandlerThread; frames go synchronously to a sink and close right after, so **copy what you keep**. It has two capture modes, `Auto` and `Detection(plan)`. `ImageFrameView` honours row and pixel strides. |
 | `audio/Audio.kt` | `TimerAudio` (ramped beeps; `play()` returns the real output BOOTTIME), `Haptics`, `MicClickSource` (AudioRecord UNPROCESSED / VOICE_RECOGNITION → `ClickDetector`) |
 | `debug/DebugRecorder.kt` | TEMPORARY (US-41): H.264 from a second camera output + AAC from the app's mic → MediaStore Movies/OpenDryFire, event log → Download/OpenDryFire. Remove this file and its guarded calls to drop the feature. |
-| `session/SessionController.kt` | **The live session ViewModel.** FRAMING runs `DotFinder` about once a second on a background core (`autoBusy`) and offers "Use this target"; movement is checked on the camera thread in CHECKS and LIVE, `Drift` updates the homography (`followDrift`). Phases: STARTING → FRAMING → MARKING → CHECKS → LIVE → FINISHED/ERROR. Threads: `onFrame` runs on the camera thread (detection, preview, movement, clip). Every state change runs on the single `odf-session` thread (`scope`). The UI only reads `state`. It handles DB writes, drill dispatch, mic fusion, quick start and lifecycle (camera and mic released in the background). |
+| `session/SessionController.kt` | **The live session ViewModel.** FRAMING runs `DotFinder` about once a second on a background core (`autoBusy`) and offers "Use this target"; movement is checked on the camera thread in CHECKS and LIVE, `Drift` updates the homography (`followDrift`). Phases: STARTING → FRAMING → MARKING → CHECKS → LIVE → FINISHED/ERROR. Threads: `onFrame` runs on the camera thread (detection, preview, movement, clip). Every state change runs on the single `odf-session` thread (`scope`). The UI only reads `state`. It handles DB writes, drill dispatch, mic fusion, quick start and lifecycle (camera and mic released in the background). D18b ("Count only shots with a click"): `onShot` parks shots in `held` until the fusion verdict, then `acceptShot` or drop; the drill reducer gets `settleMs = 800` so string ends wait for them. |
 | `data/Db.kt` | Room entities (Session, StringRun, Shot, Setup), DAOs, `SessionRepository` |
 | `data/Settings.kt` | `AppSettings` and `SettingsRepository` (DataStore). **To add a setting:** add a field + key + read/write here, then a row in `SettingsScreens.kt`. |
 | `render/TargetRenderer.kt` | Draws targets and ArUco markers with android.graphics (screen and PDF). `TargetPrinter` handles the system print dialog. |
@@ -89,7 +89,8 @@ Resources: `res/drawable/ic_launcher_*.xml` (adaptive and monochrome launcher ic
 5. Video orientation: phone videos carry a rotation flag; the app sees the unrotated sensor image. Convert with
    `video_to_odfclip.py --sensor-orientation` or ROIs and coordinates will not match (vid3 showed "0 shots" otherwise).
 6. Detector changes: run `:core:test` and `detector-cli bench`. If you have the real clips in `corpus/raw`, convert
-   and `run` them too. Expected: 5/5 shots on vid1 and vid2, 0 false positives.
+   and `fuse` them too. Expected: vid1 5/5, vid2 5/5 (`--audio-speed 4`), vid3 6/6 (`--audio-speed 8`), vid4 shots
+   4/4 and vid4 no-shot clip 0 (`--fps 120`, `--audio-speed 4`), all heard, 0 false positives.
 7. Keep the APK small: no new heavy libraries (CameraX, OpenCV, icon packs) without a strong reason. Release ≈ 1.8 MB.
 8. Every source file starts with `// SPDX-License-Identifier: GPL-3.0-or-later`.
 9. Write user-facing texts in plain, short English. Each screen offers a way back; there are no dead ends (the smoke tests check this).

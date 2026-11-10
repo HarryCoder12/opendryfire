@@ -57,6 +57,17 @@ class SyntheticScene(val width: Int, val height: Int, seed: Long = 1) {
 
     fun addGlobalChange(atNs: Long, factor: Double) { changes += atNs to factor }
 
+    private class Hand(val from: Vec2, val to: Vec2, val startNs: Long, val durationNs: Long, val radius: Double, val luma: Double, val red: Double)
+    private val hands = ArrayList<Hand>()
+
+    /**
+     * A hand (or sleeve) of [luma] and reddish skin colour moving from [from] to [to]: darker than white paper but
+     * brighter and redder than black print, so over the bull it looks like a laser dot locally (vid4 2026-11-10).
+     */
+    fun addHand(from: Vec2, to: Vec2, startNs: Long, durationNs: Long, radiusPx: Double = 60.0, luma: Double = 40.0, red: Double = 14.0) {
+        hands += Hand(from, to, startNs, durationNs, radiusPx, luma, red)
+    }
+
     fun frames(fps: Int, exposureNs: Long, skewNs: Long, durationNs: Long, startNs: Long = 0): Sequence<ArrayFrame> = sequence {
         val t = 1_000_000_000L / fps
         var k = 0L
@@ -79,7 +90,17 @@ class SyntheticScene(val width: Int, val height: Int, seed: Long = 1) {
                 val ov = min(re, l.startNs + l.durationNs) - max(rs, l.startNs)
                 if (ov > 0 && kotlin.math.abs(r - l.pos.y) <= 4 * l.radius) l to ov.toDouble() / e else null
             }
+            val handNow = hands.mapNotNull { hd ->
+                if (rs < hd.startNs || rs > hd.startNs + hd.durationNs) null
+                else { val f = (rs - hd.startNs).toDouble() / hd.durationNs; hd to Vec2(hd.from.x + (hd.to.x - hd.from.x) * f, hd.from.y + (hd.to.y - hd.from.y) * f) }
+            }
             for (c in 0 until width) {
+                val hand = handNow.firstOrNull { (hd, p) -> (c - p.x) * (c - p.x) + (r - p.y) * (r - p.y) <= hd.radius * hd.radius }?.first
+                if (hand != null) {
+                    y[r * width + c] = (hand.luma * factor + texture[r * width + c] + rnd.nextGaussian() * noiseSigma).toInt().coerceIn(0, 255).toByte()
+                    vAcc[(r / 2) * hw + c / 2] += hand.red / 4
+                    continue
+                }
                 val refl = if (darkDiscs.isEmpty()) 1.0 else reflectance(c, r)
                 var v = (backgroundLuma * factor * flick + texture[r * width + c]) * refl + rnd.nextGaussian() * noiseSigma * kotlin.math.sqrt(refl)
                 for ((l, frac0) in active) {

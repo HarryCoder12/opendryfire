@@ -114,7 +114,12 @@ fun SettingsScreen(onBack: () -> Unit) = Screen {
             Text("Microphone permission denied.", color = ShotColors.Bad, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
             TextButton(onClick = { runCatching { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))) } }) { Text("Open settings") }
         }
-        if (s.clickConfirmation) SwitchRow("Ask about heard-but-not-seen shots", "Offer to count them as misses.", s.askHeardNotSeen) { v -> upd { it.copy(askHeardNotSeen = v) } }
+        if (s.clickConfirmation) {
+            SwitchRow("Count only shots with a click",
+                "A shot counts only when its trigger click is heard. Stops a hand or sleeve in front of the target from counting. Shots appear about half a second later. Turn off if the phone can't hear your trigger.",
+                s.clickRequired) { v -> upd { it.copy(clickRequired = v) } }
+            SwitchRow("Ask about heard-but-not-seen shots", "Offer to count them as misses.", s.askHeardNotSeen) { v -> upd { it.copy(askHeardNotSeen = v) } }
+        }
 
         SectionTitle("Timer")
         SwitchRow("Beeps", checked = s.sound) { v -> upd { it.copy(sound = v) } }

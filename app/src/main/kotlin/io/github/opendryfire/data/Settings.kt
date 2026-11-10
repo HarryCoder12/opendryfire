@@ -40,6 +40,8 @@ data class AppSettings(
     val beepPerShot: Boolean = false,
     val clickConfirmation: Boolean = false,
     val askHeardNotSeen: Boolean = true,
+    /** D18b: with click confirmation on, a shot counts only when its trigger click is heard (removes hands, sleeves, glints). */
+    val clickRequired: Boolean = true,
     val rangeLayoutDefault: Boolean = false,
     val laserProfile: LaserProfile? = null,
     val calibration: Calibration? = null,
@@ -74,6 +76,7 @@ class SettingsRepository(private val context: Context) {
         val beepPerShot = booleanPreferencesKey("beep_per_shot")
         val click = booleanPreferencesKey("click_confirmation")
         val askHeard = booleanPreferencesKey("ask_heard_not_seen")
+        val clickRequired = booleanPreferencesKey("click_required")
         val range = booleanPreferencesKey("range_layout_default")
         val laser = stringPreferencesKey("laser_profile_json")
         val calibration = stringPreferencesKey("calibration_json")
@@ -112,6 +115,7 @@ class SettingsRepository(private val context: Context) {
             p[K.beepPerShot] = n.beepPerShot
             p[K.click] = n.clickConfirmation
             p[K.askHeard] = n.askHeardNotSeen
+            p[K.clickRequired] = n.clickRequired
             p[K.range] = n.rangeLayoutDefault
             if (n.laserProfile != null) p[K.laser] = json.encodeToString(LaserProfile.serializer(), n.laserProfile) else p.remove(K.laser)
             if (n.calibration != null) p[K.calibration] = json.encodeToString(Calibration.serializer(), n.calibration) else p.remove(K.calibration)
@@ -144,6 +148,7 @@ class SettingsRepository(private val context: Context) {
         beepPerShot = p[K.beepPerShot] ?: false,
         clickConfirmation = p[K.click] ?: false,
         askHeardNotSeen = p[K.askHeard] ?: true,
+        clickRequired = p[K.clickRequired] ?: true,
         rangeLayoutDefault = p[K.range] ?: false,
         // Stored JSON is our own, but decode defensively (a corrupt value must not crash the app).
         laserProfile = p[K.laser]?.let { runCatching { json.decodeFromString(LaserProfile.serializer(), it) }.getOrNull() },

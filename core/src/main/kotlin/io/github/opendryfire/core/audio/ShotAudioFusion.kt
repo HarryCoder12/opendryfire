@@ -4,12 +4,18 @@ package io.github.opendryfire.core.audio
 import kotlin.math.abs
 import kotlin.math.max
 
-/** What the microphone says about shots (D18). Audio never creates or removes a shot by itself. */
+/**
+ * What the microphone says about shots (D18). Audio never creates a shot. It removes one only when the user turned
+ * on "Count only shots with a click" (D18b): then the session holds each shot until its verdict.
+ */
 sealed interface AudioVerdict {
     /** A visible shot also had its click. [refinedOnsetNs] = click time − learned offset (≈ 1 ms precise), once learned. */
     data class Heard(val shotId: Long, val click: ClickEvent, val refinedOnsetNs: Long?) : AudioVerdict
-    /** A visible shot without a click while clicks are normally heard: lower confidence a little, ask nothing. */
-    data class NotHeard(val shotId: Long) : AudioVerdict
+    /**
+     * A visible shot without a click. Emitted for every such shot. [expected] = clicks are normally heard in this
+     * setup (≥ 70 % of the last shots), so the missing click means something: lower confidence a little.
+     */
+    data class NotHeard(val shotId: Long, val expected: Boolean) : AudioVerdict
     /** A click like the learned shot clicks but no dot: a possible miss off the target / out of view (S6). */
     data class HeardNotSeen(val click: ClickEvent, val estimatedOnsetNs: Long) : AudioVerdict
 }
@@ -62,7 +68,10 @@ class ShotAudioFusion(private val config: FusionConfig = FusionConfig()) {
     /** Share of the last 10 visible shots that were heard; null before any. Shown in SCR-07 / diagnostics. */
     val heardRate: Double? get() = if (recentHeard.isEmpty()) null else recentHeard.count { it }.toDouble() / recentHeard.size
 
-    fun onShot(id: Long, onsetNs: Long, uncertaintyNs: Long) { shots += PendingShot(id, onsetNs, uncertaintyNs) }
+    fun onShot(id: Long, onsetNs: Long, uncertaintyNs: Long) {
+        val at = shots.indexOfFirst { it.onsetNs > onsetNs }.let { if (it < 0) shots.size else it }
+        shots.add(at, PendingShot(id, onsetNs, uncertaintyNs))
+    }
 
     fun onClick(c: ClickEvent) {
         if (selfSounds.any { c.timeNs in it }) return
@@ -92,10 +101,11 @@ class ShotAudioFusion(private val config: FusionConfig = FusionConfig()) {
     fun advance(nowNs: Long): List<AudioVerdict> {
         val out = ArrayList<AudioVerdict>()
         val itS = shots.iterator()
+        // Shots are judged in onset order, so the drill sees them in order (D18b holds them until now).
         while (itS.hasNext()) {
             val s = itS.next()
             val w = window(s)
-            if (w.last + config.clickReportDelayNs > nowNs) continue
+            if (w.last + config.clickReportDelayNs > nowNs) break
             itS.remove()
             val inWindow = clicks.filter { !it.used && it.click.timeNs in w }
             // Before learning the latency is unknown: take the strongest click; afterwards the one closest in time.
@@ -111,7 +121,7 @@ class ShotAudioFusion(private val config: FusionConfig = FusionConfig()) {
                 out += AudioVerdict.Heard(s.id, best.click, learnedOffsetNs?.let { best.click.timeNs - it })
             } else {
                 // Only a meaningful signal once clicks are known to be audible in this setup.
-                if ((heardRate ?: 0.0) >= 0.7 && recentHeard.size >= 3) out += AudioVerdict.NotHeard(s.id)
+                out += AudioVerdict.NotHeard(s.id, expected = (heardRate ?: 0.0) >= 0.7 && recentHeard.size >= 3)
                 remember(false)
             }
         }

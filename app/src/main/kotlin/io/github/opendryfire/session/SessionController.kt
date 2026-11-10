@@ -251,6 +251,9 @@ class SessionController(private val c: AppContainer, private val config: Session
     private var setupId: Long? = null
     private var mic: MicClickSource? = null
     private var fusion: ShotAudioFusion? = null
+    /** D18b: shots waiting for their trigger click (session thread only). */
+    private val held = LinkedHashMap<Long, PixelShot>()
+    private var ignoredNoClick = 0
     private val pendingTicks = ArrayList<Job>()
     private var nextLocalId = 1L
     private var shotIndex = 0
@@ -730,11 +733,11 @@ class SessionController(private val c: AppContainer, private val config: Session
         if (sens != null) sensitiveCount += sens.count { it is DetectorEvent.ShotCompleted }
         for (e in events) when (e) {
             is DetectorEvent.ShotCompleted -> onShot(e.shot)
-            is DetectorEvent.ShotCancelled -> fusion?.cancelShot(e.id)
+            is DetectorEvent.ShotCancelled -> { fusion?.cancelShot(e.id); held.remove(e.id) }
             is DetectorEvent.LightingChanged -> set { it.copy(banner = "Light changed — shots ignored for a moment") }
             is DetectorEvent.StaticLightMasked -> set { it.copy(banner = "A steady light in view is masked automatically") }
             is DetectorEvent.BlinkerMasked -> {
-                e.shotIds.forEach { fusion?.cancelShot(it) }
+                e.shotIds.forEach { fusion?.cancelShot(it); held.remove(it) }
                 set { st -> st.copy(shots = st.shots.map { s -> if (s.id in e.shotIds) s.copy(flags = s.flags + ShotFlag.SUSPECT_LIGHT) else s }, banner = "A blinking light was found and masked; its shots are marked suspect") }
             }
             else -> Unit
@@ -749,6 +752,11 @@ class SessionController(private val c: AppContainer, private val config: Session
             haptics.warn()
             set { it.copy(moved = true, banner = "Target or phone moved — find the target again to keep scoring accurate") }
             if (phase == Phase.LIVE) pauseDrill(PauseReason.TARGET_MOVED)
+        }
+        if (held.isNotEmpty() && !clickRequired()) {
+            // The microphone went away or went silent: nothing will confirm the held shots, count them as seen.
+            val waiting = held.values.toList(); held.clear()
+            for (s in waiting) acceptShot(s, heard = false)
         }
         fusion?.let { f ->
             for (v in f.advance(frameTs)) onAudioVerdict(v)
@@ -777,8 +785,23 @@ class SessionController(private val c: AppContainer, private val config: Session
         return placement.sheetToReal(sheet)
     }
 
+    /** D18b is active: click confirmation with "Count only shots with a click", and a microphone that hears. */
+    private fun clickRequired() = settings.clickConfirmation && settings.clickRequired && fusion != null && mic?.silentInput != true
+
     private suspend fun onShot(s: PixelShot) {
         dbg("shot id=${s.id} px=%.1f,%.1f conf=%.2f peak=%d color=%d phase=$phase".format(java.util.Locale.ROOT, s.centroidPx.x, s.centroidPx.y, s.confidence, s.peakDelta, s.peakColor), s.onsetNs)
+        if ((phase == Phase.CHECKS || phase == Phase.LIVE) && clickRequired()) {
+            // Shown once its trigger click is heard (≈0.4–0.7 s); a hand or sleeve makes no click and is dropped.
+            held[s.id] = s
+            fusion?.onShot(s.id, s.onsetNs, s.uncertaintyNs)
+            return
+        }
+        if (phase == Phase.CHECKS || phase == Phase.LIVE) fusion?.onShot(s.id, s.onsetNs, s.uncertaintyNs)
+        acceptShot(s, heard = false)
+    }
+
+    /** Scores, stores and shows a shot ([heard]: its click was already matched, D18b). */
+    private suspend fun acceptShot(s: PixelShot, heard: Boolean) {
         val real = mapShot(s.centroidPx) ?: return
         val score = scorer.score(real, settings.caliberMm)
         val flags = mutableSetOf<ShotFlag>()
@@ -786,7 +809,8 @@ class SessionController(private val c: AppContainer, private val config: Session
         if (_state.value.moved) flags += ShotFlag.AFTER_MOVEMENT
         val sheet = placement.realToSheet(real)
         if (sheet.x < 0 || sheet.y < 0 || sheet.x > target.sheet.widthMm || sheet.y > target.sheet.heightMm) flags += ShotFlag.OUTSIDE_TARGET
-        val live = LiveShot(s.id, null, real, s.onsetNs, score.points, score.label, score.isMiss, flags, confidence = s.confidence)
+        val live = LiveShot(s.id, null, real, s.onsetNs, score.points, score.label, score.isMiss, flags,
+            confidence = if (heard) minOf(1.0, s.confidence + 0.2) else s.confidence, heard = heard)
         if (settings.haptics) haptics.shot()
         if (phase == Phase.CHECKS) {
             calibrator.addTestShot(s.peakDelta, s.peakColor, (s.peakLuma - s.peakDelta).coerceAtLeast(0))
@@ -799,12 +823,10 @@ class SessionController(private val c: AppContainer, private val config: Session
                     rebuildDetectors()
                 }
             }
-            fusion?.onShot(s.id, s.onsetNs, s.uncertaintyNs)
             refreshChecks()
             return
         }
         if (phase != Phase.LIVE) return
-        fusion?.onShot(s.id, s.onsetNs, s.uncertaintyNs)
         val running = drillState as? DrillState.Running
         val stringIndex = if (drill.isFreePractice) _state.value.group else running?.stringIndex ?: (drillState as? DrillState.Standby)?.stringIndex
         val sid = sessionId
@@ -813,7 +835,7 @@ class SessionController(private val c: AppContainer, private val config: Session
             dbId = c.sessions.shots.insert(ShotEntity(
                 sessionId = sid, stringIndex = stringIndex, index = shotIndex++, tNs = s.onsetNs, uncertaintyNs = s.uncertaintyNs,
                 pxX = s.centroidPx.x, pxY = s.centroidPx.y, realX = real.x, realY = real.y, points = score.points, label = score.label,
-                zoneId = score.zoneId, isMiss = score.isMiss, flags = flagBits(flags), confidence = s.confidence,
+                zoneId = score.zoneId, isMiss = score.isMiss, flags = flagBits(flags), confidence = live.confidence, heard = heard,
             ))
         }
         set { it.copy(shots = it.shots + live.copy(dbId = dbId, stringIndex = stringIndex)) }
@@ -826,6 +848,7 @@ class SessionController(private val c: AppContainer, private val config: Session
         dbg("audio $v")
         when (v) {
             is AudioVerdict.Heard -> {
+                held.remove(v.shotId)?.let { acceptShot(it, heard = true); return }
                 set { st -> st.copy(shots = st.shots.map { if (it.id == v.shotId) it.copy(heard = true, confidence = minOf(1.0, it.confidence + 0.2)) else it },
                     testShots = st.testShots.map { if (it.id == v.shotId) it.copy(heard = true) else it }) }
                 _state.value.shots.firstOrNull { it.id == v.shotId }?.dbId?.let { db ->
@@ -833,7 +856,13 @@ class SessionController(private val c: AppContainer, private val config: Session
                 }
                 if (phase == Phase.CHECKS) refreshChecks()
             }
-            is AudioVerdict.NotHeard -> set { st -> st.copy(shots = st.shots.map { if (it.id == v.shotId) it.copy(confidence = it.confidence - 0.1) else it }) }
+            is AudioVerdict.NotHeard -> {
+                if (held.remove(v.shotId) != null) {
+                    ignoredNoClick++
+                    set { it.copy(banner = if (phase == Phase.CHECKS) "A spot was seen but no trigger click heard, so it was not counted. Move the phone closer to you, or turn off \"Count only shots with a click\" in Settings."
+                        else "Ignored $ignoredNoClick spot${if (ignoredNoClick == 1) "" else "s"} without a trigger click") }
+                } else if (v.expected) set { st -> st.copy(shots = st.shots.map { if (it.id == v.shotId) it.copy(confidence = it.confidence - 0.1) else it }) }
+            }
             is AudioVerdict.HeardNotSeen -> if (phase == Phase.LIVE && settings.askHeardNotSeen) {
                 set { it.copy(possibleMisses = it.possibleMisses + PossibleMiss(nextLocalId++, v.estimatedOnsetNs)) }
             }
@@ -861,6 +890,7 @@ class SessionController(private val c: AppContainer, private val config: Session
 
     fun startLive() = scope.launch {
         if (phase != Phase.CHECKS) return@launch
+        held.clear()            // a test shot still waiting for its click must not become the first live shot
         val p = plan ?: return@launch
         val h = imageToSheet ?: return@launch
         val saved = SavedSetup(target.id, placement.printScale, config.distanceM, camera.currentZoom, stream!!.width, stream!!.height,
@@ -876,7 +906,9 @@ class SessionController(private val c: AppContainer, private val config: Session
             caliberMm = settings.caliberMm, setupJson = setupJson,
         ))
         sessionId = id
-        reducer = DrillReducer(drill, SeededRandom(System.nanoTime()), autoRepeatDelayMs = if (settings.autoRepeat) settings.autoRepeatDelayMs else null)
+        // D18b holds shots up to ≈0.7 s for their click: string ends wait for them (par beeps do not).
+        reducer = DrillReducer(drill, SeededRandom(System.nanoTime()), autoRepeatDelayMs = if (settings.autoRepeat) settings.autoRepeatDelayMs else null,
+            settleMs = if (settings.clickConfirmation && settings.clickRequired) 800 else 0)
         drillState = DrillState.Idle
         enterPhase(Phase.LIVE)
         set { it.copy(sessionId = id, plan = p, audioRoute = audio.route()) }
@@ -983,7 +1015,7 @@ class SessionController(private val c: AppContainer, private val config: Session
             if (f != null) scope.launch { f.onClick(click) }
         }
         m.pcmTap = recorder?.let { r -> r::onPcm }
-        if (m.start()) { mic = m; fusion = f } else if (f != null) set { it.copy(banner = "Microphone unavailable — click confirmation is off for this session") }
+        if (m.start()) { mic = m; fusion = f; held.clear() } else if (f != null) set { it.copy(banner = "Microphone unavailable — click confirmation is off for this session") }
     }
 
     // ---------------------------------------------------------------- debug clip (D17)

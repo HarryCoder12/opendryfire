@@ -182,6 +182,10 @@ Over half an hour the phone tilts a few pixels. The app follows the shift (sub-p
 Something did not work. The user turns on Settings → Debugging → "Record video and sound of each session" and repeats the session. The video (what the camera saw, with the trigger sound) appears in the gallery under Movies/OpenDryFire; an event log goes to Download/OpenDryFire. The user sends both to the developer, who converts the video with `tools/video_to_odfclip.py --sensor-orientation` and replays it through the detector.
 **Handled by:** `DebugRecorder` (MediaCodec H.264 from a second camera output + AAC from the app's microphone, MediaStore, no storage permission). To be removed after the field tests.
 
+### US-42 No false shots from moving in front of the target · 0.3 (D16d, D18b)
+Jana adjusts her target, reaches past the phone and walks in front of it between strings. None of this counts as a shot: a hand over the black bull looks red and bright like a laser dot, but everything around it changes too. With click confirmation on, she also leaves "Count only shots with a click" on: a spot counts only with its trigger click, so a shot appears about half a second after she fires. When the phone cannot hear the click (too far away), the banner says so and she moves the phone closer.
+**Handled by:** `ShotDetector` ring test, many-spots and covered guards; `ShotAudioFusion` verdict for every shot; `SessionController` holds shots (`held`) until the verdict; `DrillReducer(settleMs)`.
+
 ---
 
 ## C. Traceability

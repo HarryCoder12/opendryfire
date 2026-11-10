@@ -114,6 +114,33 @@ class DetectorTest {
         assertEquals(1, shots(ev).size)
     }
 
+    @Test fun handOverTheBullIsNotAShot() {
+        // vid4: a hand sliding over the black bull is brighter and redder than the ink, like a laser dot locally.
+        // The ring around the spot changes as much as the spot itself, so it is motion (D16d).
+        fun scene() = SyntheticScene(320, 240, seed = 14).apply {
+            addBlackDisc(Vec2(160.0, 120.0), 12.0)
+            addHand(Vec2(-70.0, 125.0), Vec2(390.0, 115.0), 600 * ms, 500 * ms)
+            addHand(Vec2(160.0, -70.0), Vec2(160.0, 310.0), 1500 * ms, 300 * ms, radiusPx = 40.0, luma = 30.0, red = 20.0)
+            addPulse(Vec2(160.0, 120.0), 2600 * ms, 12 * ms)
+        }
+        val unguarded = DetectorConfig.DEFAULT.copy(ringChangeFraction = 100.0, maxNewSpotsPerFrame = 100)
+        assertTrue(shots(run(scene(), exposureMs = 16, durationMs = 3200, cfg = unguarded)).size > 1, "the scene must fool a detector without the guard")
+        val found = shots(run(scene(), exposureMs = 16, durationMs = 3200))
+        assertEquals(1, found.size, "hand taken for a shot: ${found.map { it.onsetNs / ms }}")
+        assertTrue(found[0].onsetNs > 2500 * ms)
+    }
+
+    @Test fun coveredLensIsNotAShotAndShotsResumeAfter() {
+        val s = SyntheticScene(320, 240, seed = 15).apply { noiseSigma = 4.0 }
+        s.addGlobalChange(800 * ms, 0.05)          // hand over the lens
+        s.addGlobalChange(2000 * ms, 20.0)         // hand away
+        s.addPulse(Vec2(120.0, 90.0), 1400 * ms, 12 * ms)   // a laser cannot reach the target now; nothing must count
+        s.addPulse(Vec2(200.0, 150.0), 3200 * ms, 12 * ms)
+        val found = shots(run(s, exposureMs = 16, durationMs = 3800))
+        assertEquals(1, found.size, "found ${found.map { it.onsetNs / ms }}")
+        assertTrue(found[0].centroidPx.distanceTo(Vec2(200.0, 150.0)) < 1.0)
+    }
+
     @Test fun flickerAndNoiseProduceNoFalseShots() {
         val s = SyntheticScene(320, 240, seed = 9).apply { flickerAmplitude = 0.3; noiseSigma = 4.0 }
         val ev = run(s, exposureMs = 13, durationMs = 5000)

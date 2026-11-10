@@ -19,7 +19,7 @@ share an export yourself.
 | Target registration | **Automatic:** the app finds the 4 printed markers, or 4 black dots you drew around any target, on the live picture; you only confirm. It works in dim or uneven light and with your shadow on the target. Manual taps (snapping onto markers, dots or sheet corners) remain as a fallback. A homography maps camera pixels to real millimetres. Small shifts of the phone are followed; a large move pauses the drill and asks you to find the target again. |
 | Targets | Your own target with 4 drawn dots (enter the dot spacing; the bull is found automatically). Built-in printable targets (bullseye, ISSF 10 m air pistol, practical/IPSC-style, any sheet of paper). Print them from the app through the system print dialog. They can be scaled down to simulate a longer distance. A 100 mm bar lets you check the print scale. |
 | Drills / timer | Free practice with groups, timed strings with a random start, a par drill, the Bill drill, draw to first shot and precision. Beeps use the phone speaker; the app warns about Bluetooth latency. Volume keys start and stop strings. The app shows splits, first-shot time and hit factor. |
-| Click confirmation (optional) | An on-device detector for the trigger click (2.5 kHz high-pass, transient shape test). It learns the audio↔camera offset and marks shots as *heard*. A click with no dot is offered as a *possible miss*. It is designed for noisy rooms and longer distances. Audio is analysed in 10 ms blocks in memory and is **never stored**. |
+| Click confirmation (optional) | An on-device detector for the trigger click (2.5 kHz high-pass, transient shape test). It learns the audio↔camera offset and marks shots as *heard*. With *Count only shots with a click* (on by default) a spot counts only when its click is heard, which removes false shots from hands or sleeves in front of the target; shots then appear about 0.5 s later. A click with no dot is offered as a *possible miss*. It is designed for noisy rooms and longer distances. Audio is analysed in 10 ms blocks in memory and is **never stored**. |
 | Analysis | Score, group size (extreme spread in mm and in angle at your distance), group centre, per-string results, and a shot editor (tap a shot to delete or restore it). Sessions are kept in History. You can export a session as CSV through the share sheet. |
 | Laser profiler | Measures your laser's colour and pulse length once and checks compatibility with the camera speed. |
 | Calibration | 3 test shots (one on the black) before each session tune sensitivity to your laser, paper and light. |
@@ -98,7 +98,7 @@ The detector is plain Kotlin (`:core`). A command-line tool runs it on recording
 
 ```bash
 # 1. Convert a phone video to the .odfclip format (Python 3 + OpenCV: pip install opencv-python)
-python3 tools/video_to_odfclip.py PXL_….mp4 clip.odfclip --fps 120 --roi 560,560,480,520
+python3 tools/video_to_odfclip.py PXL_….mp4 clip.odfclip --fps 120 --roi 560,560,480,520 --sensor-orientation
 # 2. Run the detector / profiler / click fusion / the synthetic benchmark
 ./gradlew -q :tools:detector-cli:run --args="run $PWD/clip.odfclip"
 ./gradlew -q :tools:detector-cli:run --args="profile $PWD/clip.odfclip"
@@ -114,7 +114,11 @@ Phone videos carry a rotation flag, but the app sees the sensor (unrotated) imag
 `video_to_odfclip.py` so the ROI and coordinates match what the app sees. Debug recordings from the app are already in
 sensor orientation with a rotation flag, so the same applies.
 
-Slow-motion files often report their playback fps; pass the real capture rate with `--fps`. The app can also record a
+Slow-motion files often report their playback fps; pass the real capture rate with `--fps` (Pixel videos store it as
+`com.android.capture.fps`). Frame times come from the video itself divided by the slow-motion factor, because phone
+videos skip frames now and then. Use the same factor for `fuse --audio-speed`. `run`/`fuse --decimate 4` keep every 4th
+frame, so a 120 fps clip moves like the app's 30 fps stream (good for false-shot checks; short pulses are then missed
+more often than in the app, which exposes longer). The app can also record a
 10 s debug clip of the target area (session menu → *Record 10 s debug clip*) and share it as a `.odfclip` file.
 Raw recordings go in `corpus/raw/`, which is git-ignored because videos show your room.
 

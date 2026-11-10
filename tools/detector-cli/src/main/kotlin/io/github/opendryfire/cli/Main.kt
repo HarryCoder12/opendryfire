@@ -26,10 +26,12 @@ import kotlin.system.exitProcess
 fun main(args: Array<String>) {
     when (args.firstOrNull()) {
         "run" -> run(File(args.getOrNull(1) ?: usage()), "--any-color" in args, opt(args, "--t-abs")?.toInt(),
-            opt(args, "--roi")?.split(",")?.map { it.trim().toInt() }?.let { IntRect(it[0], it[1], it[2], it[3]) })
+            opt(args, "--roi")?.split(",")?.map { it.trim().toInt() }?.let { IntRect(it[0], it[1], it[2], it[3]) },
+            opt(args, "--decimate")?.toInt() ?: 1)
         "profile" -> profile(File(args.getOrNull(1) ?: usage()))
         "fuse" -> fuse(File(args.getOrNull(1) ?: usage()), File(args.getOrNull(2) ?: usage()), opt(args, "--audio-speed")?.toDouble() ?: 1.0,
-            opt(args, "--roi")?.split(",")?.map { it.trim().toInt() }?.let { IntRect(it[0], it[1], it[2], it[3]) })
+            opt(args, "--roi")?.split(",")?.map { it.trim().toInt() }?.let { IntRect(it[0], it[1], it[2], it[3]) },
+            opt(args, "--decimate")?.toInt() ?: 1)
         "bench" -> bench()
         "track" -> track(File(args.getOrNull(1) ?: usage()), args.drop(2).filter { "," in it && !it.startsWith("--") }.map { p -> p.split(",").let { Vec2(it[0].toDouble(), it[1].toDouble()) } },
             opt(args, "--every")?.toInt() ?: 30, opt(args, "--from")?.toInt() ?: 0)
@@ -42,11 +44,12 @@ fun main(args: Array<String>) {
 private fun opt(args: Array<String>, name: String): String? = args.indexOf(name).takeIf { it >= 0 }?.let { args.getOrNull(it + 1) }
 
 private fun usage(): Nothing {
-    System.err.println("usage: detector-cli run <clip> [--any-color] [--t-abs N] [--roi l,t,r,b] | profile <clip> | fuse <clip> <wav> [--audio-speed K] [--roi l,t,r,b] | bench | dots <image…> | dotsbench <dir> <truth.txt>")
+    System.err.println("usage: detector-cli run <clip> [--any-color] [--t-abs N] [--roi l,t,r,b] [--decimate N] | profile <clip> | fuse <clip> <wav> [--audio-speed K] [--roi l,t,r,b] [--decimate N] | bench | dots <image…> | dotsbench <dir> <truth.txt>")
     exitProcess(2)
 }
 
-private fun run(f: File, anyColor: Boolean, tAbs: Int?, roiArg: IntRect?) {
+/** [decimate] N keeps every Nth frame: a 120 fps slow-motion clip with N = 4 moves like the app's 30 fps stream. */
+private fun run(f: File, anyColor: Boolean, tAbs: Int?, roiArg: IntRect?, decimate: Int = 1) {
     OdfClipReader(f.inputStream()).use { r ->
         val roi = roiArg ?: IntRect(0, 0, r.header.roi.width, r.header.roi.height)
         var cfg = DetectorConfig.DEFAULT.copy(anyColor = anyColor)
@@ -55,8 +58,9 @@ private fun run(f: File, anyColor: Boolean, tAbs: Int?, roiArg: IntRect?) {
         var n = 0; var t0 = Long.MIN_VALUE
         println("# clip ${f.name} roi=${r.header.roi} fps=${r.header.fps}")
         val startNs = System.nanoTime()
-        var frames = 0
+        var frames = 0; var index = 0
         for (frame in r) {
+            if (index++ % decimate != 0) continue
             frames++
             if (t0 == Long.MIN_VALUE) t0 = frame.meta.sensorTimestampNs
             for (e in d.process(frame)) when (e) {
@@ -71,7 +75,7 @@ private fun run(f: File, anyColor: Boolean, tAbs: Int?, roiArg: IntRect?) {
                 else -> println("event t=%.3fs %s".format((frame.meta.sensorTimestampNs - t0) / 1e9, e))
             }
         }
-        println("# $n shots, $frames frames, %.2f ms/frame".format((System.nanoTime() - startNs) / 1e6 / maxOf(1, frames)))
+        println("# $n shots, $frames frames, %.2f ms/frame, %d spots rejected as motion/noise".format((System.nanoTime() - startNs) / 1e6 / maxOf(1, frames), d.stats.motionRejected))
     }
 }
 
@@ -93,7 +97,7 @@ private fun readWav(f: File): Pair<Int, FloatArray> {
     error("no data chunk")
 }
 
-private fun fuse(clip: File, wav: File, audioSpeed: Double, roiArg: IntRect?) {
+private fun fuse(clip: File, wav: File, audioSpeed: Double, roiArg: IntRect?, decimate: Int = 1) {
     val (rate, pcm) = readWav(wav)
     // A slowed-down track is real time × speed: treat it as recorded at rate × speed.
     val realRate = (rate * audioSpeed).toInt()
@@ -109,7 +113,7 @@ private fun fuse(clip: File, wav: File, audioSpeed: Double, roiArg: IntRect?) {
             cd.process(pcm, fed, n, fed * 1_000_000_000L / realRate, clicks)
             for (i in before until clicks.size) {
                 val c = clicks[i]
-                println("click t=%.3fs snr=%.1f hi=%.2f decay=%.0fms".format(c.timeNs / 1e9, c.snr, c.highFraction, c.decayMs))
+                println("click t=%.3fs snr=%.1f hi=%.2f decay=%.0fms peak=%.4f".format(c.timeNs / 1e9, c.snr, c.highFraction, c.decayMs, c.peak))
                 fusion.onClick(c)
             }
             fed += n
@@ -123,11 +127,13 @@ private fun fuse(clip: File, wav: File, audioSpeed: Double, roiArg: IntRect?) {
             when (v) {
                 is io.github.opendryfire.core.audio.AudioVerdict.Heard -> println("  HEARD shot ${v.shotId}: click at %.3fs (offset %.0f ms) refined onset %s".format(
                     v.click.timeNs / 1e9, (fusion.learnedOffsetNs ?: 0) / 1e6, v.refinedOnsetNs?.let { "%.4fs".format(it / 1e9) } ?: "-"))
-                is io.github.opendryfire.core.audio.AudioVerdict.NotHeard -> println("  NOT HEARD shot ${v.shotId}")
+                is io.github.opendryfire.core.audio.AudioVerdict.NotHeard -> println("  NOT HEARD shot ${v.shotId}" + if (v.expected) "" else " (clicks not reliable yet)")
                 is io.github.opendryfire.core.audio.AudioVerdict.HeardNotSeen -> println("  HEARD, NOT SEEN at %.3fs (possible miss)".format(v.estimatedOnsetNs / 1e9))
             }
         }
+        var index = 0
         for (frame in r) {
+            if (index++ % decimate != 0) continue
             val ts = frame.meta.sensorTimestampNs
             lastTs = ts
             feedUntil(ts)

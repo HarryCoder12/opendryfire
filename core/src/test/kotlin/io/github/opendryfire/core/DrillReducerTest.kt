@@ -92,6 +92,26 @@ class DrillReducerTest {
         assertEquals(1, r.misses)
     }
 
+    @Test fun settleTimeWaitsForHeldShots() {
+        // D18b: shots arrive up to 0.8 s late (held until the trigger click is heard). The idle end must wait, a
+        // late shot that happened before it counts, one that happened after it is EXTRA.
+        val h = Harness(DrillReducer(BuiltInDrills.bill, SeededRandom(1), settleMs = 800))
+        val start = toRunning(h, 5000)
+        repeat(4) { h.send(DrillEvent.Shot(DrillShot(it.toLong(), start + (1000 + it * 300L) * ms, 5.0, false))) }
+        val idleEnd = start + (1900 + 3000) * ms
+        h.send(DrillEvent.Tick(idleEnd))
+        assertIs<DrillState.Running>(h.state)                                       // settling
+        h.send(DrillEvent.Shot(DrillShot(4, idleEnd - 100 * ms, 5.0, false)))      // happened in time, arrived late
+        val newEnd = idleEnd - 100 * ms + 3000 * ms
+        h.send(DrillEvent.Shot(DrillShot(9, newEnd + 50 * ms, 5.0, false)))         // after the (new) idle end
+        assertTrue(h.effects.contains(DrillEffect.FlagShot(9, ShotFlag.EXTRA)))
+        h.send(DrillEvent.Tick(newEnd + 700 * ms))
+        assertIs<DrillState.Running>(h.state)
+        h.send(DrillEvent.Tick(newEnd + 800 * ms))
+        val r = assertIs<DrillState.StringDone>(h.state).result
+        assertEquals(5, r.shots.size); assertEquals(1, r.misses)
+    }
+
     @Test fun extraShotsAfterStringAreFlagged() {
         val h = Harness(DrillReducer(BuiltInDrills.bill, SeededRandom(1)))
         val start = toRunning(h, 5000)
