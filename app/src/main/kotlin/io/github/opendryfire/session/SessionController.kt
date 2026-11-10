@@ -22,11 +22,15 @@ import io.github.opendryfire.core.common.IntRect
 import io.github.opendryfire.core.common.SeededRandom
 import io.github.opendryfire.core.common.Vec2
 import io.github.opendryfire.core.detect.ArrayFrame
+import io.github.opendryfire.core.detect.AutoRegistration
 import io.github.opendryfire.core.detect.Calibration
 import io.github.opendryfire.core.detect.CompatibilityVerdict
 import io.github.opendryfire.core.detect.Corner
 import io.github.opendryfire.core.detect.DetectorConfig
 import io.github.opendryfire.core.detect.DetectorEvent
+import io.github.opendryfire.core.detect.DotCandidate
+import io.github.opendryfire.core.detect.DotFinder
+import io.github.opendryfire.core.detect.DotSearch
 import io.github.opendryfire.core.detect.ExposurePlan
 import io.github.opendryfire.core.detect.ExposurePlanner
 import io.github.opendryfire.core.detect.FrameView
@@ -61,12 +65,14 @@ import io.github.opendryfire.core.target.Scorers
 import io.github.opendryfire.core.target.TargetDefinition
 import io.github.opendryfire.core.target.TargetPlacement
 import io.github.opendryfire.data.AppSettings
+import io.github.opendryfire.debug.DebugRecorder
 import io.github.opendryfire.data.SessionEntity
 import io.github.opendryfire.data.SessionStatus
 import io.github.opendryfire.data.SetupEntity
 import io.github.opendryfire.data.ShotEntity
 import io.github.opendryfire.data.StringRunEntity
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
@@ -156,6 +162,13 @@ data class SessionUiState(
     val marks: List<Vec2> = emptyList(),
     val markHint: String = "",
     val markWarning: String? = null,
+    /** Automatic registration (US-39): the 4 points found on the live picture (TL, TR, BR, BL, sensor px). */
+    val autoQuad: List<Vec2>? = null,
+    /** The bull found between the dots (sensor px), drawn as a ring. */
+    val autoAim: Vec2? = null,
+    val autoStatus: String = "",
+    /** False for targets registered by their sheet corners (no automatic search). */
+    val autoAvailable: Boolean = false,
     val quality: SetupQuality? = null,
     val plan: ExposurePlan? = null,
     val checks: List<CheckRow> = emptyList(),
@@ -224,7 +237,6 @@ class SessionController(private val c: AppContainer, private val config: Session
     @Volatile private var clipUntilNs = 0L
     @Volatile private var showCamera = false
     private var frozenFrame: ArrayFrame? = null
-    @Volatile private var lastFrameCopyForChecks: ArrayFrame? = null
     private var frameCounter = 0L
     private var stream: StreamChoice? = null
     private var sensorOrientation = 90
@@ -246,6 +258,23 @@ class SessionController(private val c: AppContainer, private val config: Session
     /** The app is in the background (session thread); the camera must not stay open. */
     private var backgrounded = false
     private val clipLock = Any()
+    // Automatic registration (US-39).
+    private val autoBusy = AtomicBoolean(false)
+    private var auto: AutoFound? = null
+    private var autoMisses = 0
+    /** DotFinder candidates on the frozen frame, for snapping manual taps onto drawn dots. */
+    @Volatile private var frozenCandidates: List<DotCandidate> = emptyList()
+    /** Latest movement result from the camera thread (quick start waits for it). */
+    @Volatile private var lastMovement: MovementStatus? = null
+    /** Registration points the current ROI was built from (drift beyond 2 % rebuilds it). */
+    private var roiPoints: List<Vec2> = emptyList()
+    /** The user's dot spacing (mm) before orientation; the target id carries the oriented one. */
+    private var dotsSpacing: Pair<Double, Double>? = null
+
+    /** TEMPORARY debug recording (Settings → Debugging); see DebugRecorder. */
+    @Volatile private var recorder: DebugRecorder? = null
+
+    private class AutoFound(val frame: ArrayFrame, val points: List<Vec2>, val search: DotSearch)
 
     init {
         scope.launch { start() }
@@ -269,7 +298,8 @@ class SessionController(private val c: AppContainer, private val config: Session
             // The user's random-delay range applies to random-start drills (SCR-18 Timer).
             d.copy(strings = d.strings.map { s -> if (s.start is StartSignal.RandomBeep) s.copy(start = StartSignal.RandomBeep(settings.randomDelayMinMs, settings.randomDelayMaxMs)) else s })
         }
-        set { it.copy(target = t, drill = drill, printScale = printScale, distanceM = config.distanceM, settings = settings, rangeLayout = settings.rangeLayoutDefault, clickEnabled = settings.clickConfirmation, showCamera = settings.showCameraLive) }
+        if (t.registration == RegistrationKind.DOTS) dotsSpacing = t.sheet.widthMm to t.sheet.heightMm
+        set { it.copy(autoAvailable = t.registration != RegistrationKind.SHEET_CORNERS, autoStatus = searchText(), target = t, drill = drill, printScale = printScale, distanceM = config.distanceM, settings = settings, rangeLayout = settings.rangeLayoutDefault, clickEnabled = settings.clickConfirmation, showCamera = settings.showCameraLive) }
         audio.prepare()
         audio.preferSpeaker(settings.preferSpeaker)
         val id = c.cameras.backCameraId() ?: return fail("No camera found")
@@ -280,16 +310,18 @@ class SessionController(private val c: AppContainer, private val config: Session
         val s = planner.chooseStream(if (settings.batterySaver) pc.copy(fpsRanges = pc.fpsRanges.filter { it.last <= 30 }.ifEmpty { pc.fpsRanges }) else pc)
         stream = s
         try {
-            camera.open(id, s) { onFrame(it) }
+            openCamera(id, s)
         } catch (e: Exception) {
             return fail("Could not open the camera: ${e.message}")
         }
         // The app went to the background while the camera was opening: release it until onLifecycleResume.
-        if (backgrounded) camera.close()
+        if (backgrounded) { camera.close(); stopRecording() }
         set { it.copy(zoomMax = caps.zoomMax) }
         val reuse = config.reuseSetupId?.let { c.sessions.setups.get(it) }?.let { runCatching { json.decodeFromString(SavedSetup.serializer(), it.json) }.getOrNull() }
-        if (reuse != null && reuse.streamW == s.width && reuse.streamH == s.height && reuse.targetId == config.targetId) {
+        if (reuse != null && reuse.streamW == s.width && reuse.streamH == s.height && sameTarget(reuse.targetId, config.targetId)) {
             setupId = config.reuseSetupId
+            // A dots target keeps its orientation and bull from last time.
+            if (reuse.targetId != target.id) BuiltInTargets.resolve(reuse.targetId)?.let { useTarget(it) }
             camera.setZoom(reuse.zoom)
             set { it.copy(zoom = reuse.zoom) }
             reuse.calibration?.let { calibration = it }
@@ -299,10 +331,61 @@ class SessionController(private val c: AppContainer, private val config: Session
         }
     }
 
+    private fun useTarget(t: TargetDefinition) {
+        target = t
+        placement = TargetPlacement(t, placement.printScale)
+        scorer = Scorers.forTarget(t)
+        set { it.copy(target = t) }
+    }
+
+    /** Same target for quick start: ids before '@' match; a dots target may be turned (sizes swapped). */
+    private fun sameTarget(a: String, b: String): Boolean {
+        val x = a.substringBefore('@'); val y = b.substringBefore('@')
+        if (x == y) return true
+        if (!x.startsWith(BuiltInTargets.DOTS_PREFIX + "-") || !y.startsWith(BuiltInTargets.DOTS_PREFIX + "-")) return false
+        val dx = x.substringAfter('-').split('x'); val dy = y.substringAfter('-').split('x')
+        return dx.size == 2 && dy.size == 2 && dx[0] == dy[1] && dx[1] == dy[0]
+    }
+
+    private fun searchText() = if (target.registration == RegistrationKind.MARKERS) "Looking for the 4 square codes…" else "Looking for the 4 dots…"
+
+    /** Opens the camera, with the debug video encoder as a second output when debug recording is on. */
+    private suspend fun openCamera(id: String, s: StreamChoice) {
+        val rec = if (settings.debugRecording && DebugRecorder.supported) {
+            val withAudio = c.appContext.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            DebugRecorder.create(c.appContext, s.width, s.height, s.fps, sensorOrientation, withAudio) { camera.toBootNs(it) }
+        } else null
+        val used = camera.open(id, s, rec?.surface) { onFrame(it) }
+        if (rec == null) {
+            if (settings.debugRecording) set { it.copy(banner = "Debug recording is not possible on this phone") }
+            return
+        }
+        if (used && rec.start(c.clocks.bootNow())) {
+            recorder = rec
+            rec.note("start target=${target.id} stream=${s.width}x${s.height}@${s.fps} orientation=$sensorOrientation device=${Build.MANUFACTURER} ${Build.MODEL} drill=${drill.id} distance=${config.distanceM}")
+            mic?.let { it.pcmTap = rec::onPcm } ?: startMic()
+        } else {
+            rec.stop()
+            set { it.copy(banner = "Debug recording is not possible with this camera stream") }
+        }
+    }
+
+    /** Session thread, after the camera stopped: finishes the debug video. */
+    private fun stopRecording() {
+        val r = recorder ?: return
+        recorder = null
+        mic?.pcmTap = null
+        r.note("stop")
+        r.stop()?.let { path -> set { it.copy(banner = "Debug video saved to $path") } }
+    }
+
+    private fun dbg(text: String, atNs: Long = c.clocks.bootNow()) { recorder?.note(text, atNs) }
+
     private fun fail(msg: String) { enterPhase(Phase.ERROR); set { it.copy(error = msg) } }
 
     private fun enterPhase(p: Phase) {
         phase = p
+        dbg("phase $p")
         c.captureVolumeKeys = p == Phase.LIVE
         set { it.copy(phase = p) }
     }
@@ -336,12 +419,23 @@ class SessionController(private val c: AppContainer, private val config: Session
             val pf = makePreview(copy)
             scope.launch { onFrozen(copy, pf) }
         }
-        if (p == Phase.CHECKS && frameCounter % 15 == 0L) lastFrameCopyForChecks = ArrayFrame.copyOf(f)
+        if (p == Phase.FRAMING && target.registration != RegistrationKind.SHEET_CORNERS &&
+            frameCounter % (if (settings.batterySaver) 40 else 20) == 0L && autoBusy.compareAndSet(false, true)) {
+            // About once a second (the search itself takes ~0.5–1.5 s on a background core).
+            val copy = ArrayFrame.copyOf(f)
+            viewModelScope.launch(Dispatchers.Default) {
+                try {
+                    val r = runCatching { DotFinder.find(copy) }.getOrNull()
+                    val snapped = r?.quad?.let { q -> refineAuto(copy, q.points, q.dots.map { it.radiusPx }) }
+                    scope.launch { onAutoResult(copy, r, snapped) }.join()
+                } finally { autoBusy.set(false) }
+            }
+        }
         val d = detector ?: return
         if (p != Phase.CHECKS && p != Phase.LIVE) return
         val events = d.process(f)
         val sensEvents = if (p == Phase.CHECKS) sensitive?.process(f) else null
-        val mv = if (p == Phase.LIVE && frameCounter % 30 == 0L) movement?.check(f) else null
+        val mv = if (frameCounter % 30 == 0L) movement?.check(f)?.also { lastMovement = it } else null
         if (clipWriter != null) synchronized(clipLock) {
             clipWriter?.let { w ->
                 runCatching { w.write(f) }
@@ -390,12 +484,87 @@ class SessionController(private val c: AppContainer, private val config: Session
     private fun onFrozen(frame: ArrayFrame, pf: PreviewFrame) {
         enterPhase(Phase.MARKING)
         set { it.copy(frozen = pf, marks = emptyList(), markHint = hintFor(0), markWarning = null) }
+        frozenCandidates = emptyList()
+        if (target.registration == RegistrationKind.DOTS) viewModelScope.launch(Dispatchers.Default) {
+            frozenCandidates = runCatching { DotFinder.find(frame).candidates }.getOrDefault(emptyList())
+        }
     }
 
     private fun hintFor(i: Int): String {
         val names = listOf("top-left", "top-right", "bottom-right", "bottom-left")
-        return if (target.registration == RegistrationKind.MARKERS) "Tap the ${names[i]} marker (square code) on the sheet"
-        else "Tap the ${names[i]} corner of the sheet"
+        return when (target.registration) {
+            RegistrationKind.MARKERS -> "Tap the ${names[i]} marker (square code) on the sheet"
+            RegistrationKind.DOTS -> "Tap the ${names[i]} dot"
+            RegistrationKind.SHEET_CORNERS -> "Tap the ${names[i]} corner of the sheet"
+        }
+    }
+
+    /** Upright screen pixels for a sensor point (for ordering the found points as the user sees them). */
+    private fun toDisplay(p: Vec2, w: Int, h: Int): Vec2 = when (sensorOrientation) {
+        90 -> Vec2(h - p.y, p.x)
+        180 -> Vec2(w - p.x, h - p.y)
+        270 -> Vec2(p.y, w - p.x)
+        else -> p
+    }
+
+    /** Background thread: order the found points; printed markers are refined onto the code centre. */
+    private fun refineAuto(frame: ArrayFrame, pts: List<Vec2>, radii: List<Double>): List<Vec2> {
+        val refined = if (target.registration == RegistrationKind.MARKERS) pts.mapIndexed { i, p ->
+            MarkerSnapper.snapMarker(frame, p, (radii[i] * 2).toInt().coerceIn(8, 60)) ?: p
+        } else pts
+        return AutoRegistration.order(refined) { toDisplay(it, frame.width, frame.height) }
+    }
+
+    private fun onAutoResult(frame: ArrayFrame, r: DotSearch?, points: List<Vec2>?) {
+        if (phase != Phase.FRAMING) return
+        if (r == null || points == null) {
+            // Keep the last outline through one bad frame (a hand, a shadow passing) before dropping it.
+            if (++autoMisses >= 2) { auto = null; set { it.copy(autoQuad = null, autoAim = null, autoStatus = searchText()) } }
+            return
+        }
+        autoMisses = 0
+        val tol = maxOf(frame.width, frame.height) * 0.01
+        val steady = AutoRegistration.same(auto?.points, points, tol)
+        auto = AutoFound(frame, points, r)
+        val aimPx = if (target.registration == RegistrationKind.DOTS) dotsTarget(frame, points)?.let { (t, h) ->
+            if (t.aimPoint == Vec2(t.sheet.widthMm / 2, t.sheet.heightMm / 2)) null else h.inverse().map(t.aimPoint)
+        } else null
+        val what = if (target.registration == RegistrationKind.MARKERS) "the 4 square codes" else "the 4 dots"
+        set { it.copy(autoQuad = points, autoAim = aimPx, autoStatus = if (steady) "Found $what. Check the outline, then confirm." else "Found $what — hold still…") }
+    }
+
+    /** The dots target for these points (sizes turned to match the picture, bull found) and its image→rectangle map. */
+    private fun dotsTarget(frame: ArrayFrame, points: List<Vec2>): Pair<TargetDefinition, Homography>? {
+        val (w0, h0) = dotsSpacing ?: return null
+        val (w, h) = AutoRegistration.orient(points, w0, h0)
+        val rect = listOf(Vec2(0.0, 0.0), Vec2(w, 0.0), Vec2(w, h), Vec2(0.0, h))
+        val toImg = runCatching { Homography.fromCorrespondences(rect, points) }.getOrNull() ?: return null
+        val aim = runCatching { AutoRegistration.findAim(frame, toImg, w, h) }.getOrNull()
+        val t = runCatching { BuiltInTargets.dots(w, h, aim) }.getOrNull() ?: return null
+        return t to toImg.inverse()
+    }
+
+    /** "Use this target": registers the found points (US-39). */
+    fun confirmAuto() = scope.launch {
+        if (phase != Phase.FRAMING) return@launch
+        val a = auto ?: return@launch
+        register(a.frame, a.points)
+    }
+
+    private suspend fun register(frame: ArrayFrame, points: List<Vec2>) {
+        val h: Homography
+        if (target.registration == RegistrationKind.DOTS) {
+            val (t, toRect) = dotsTarget(frame, points) ?: run { set { it.copy(markWarning = "These points don't form a rectangle — try again.") }; return }
+            useTarget(t)
+            h = toRect
+        } else {
+            h = runCatching { Homography.fromCorrespondences(points, target.registrationPointsSheet()) }.getOrNull()
+                ?: run { set { it.copy(marks = emptyList(), markHint = hintFor(0), markWarning = "These points don't form a sheet — try again.") }; return }
+        }
+        frozenFrame = frame
+        val ref = runCatching { MovementReference.capture(frame, points) }.getOrNull()
+        set { it.copy(autoQuad = null, autoAim = null) }
+        applyRegistration(points, h, ref, quick = false)
     }
 
     /** A tap on the frozen image, in normalised display coordinates. */
@@ -407,28 +576,36 @@ class SessionController(private val c: AppContainer, private val config: Session
         val tap = pf.displayToSensor(u, v)
         val radius = (minOf(frame.width, frame.height) * 0.06).toInt().coerceAtLeast(20)
         val i = st.marks.size
-        val snapped = if (target.registration == RegistrationKind.MARKERS) MarkerSnapper.snapMarker(frame, tap, radius)
-        else MarkerSnapper.snapCorner(frame, tap, Corner.entries[i], radius)
+        val snapped = when (target.registration) {
+            RegistrationKind.MARKERS -> MarkerSnapper.snapMarker(frame, tap, radius)
+            RegistrationKind.DOTS -> AutoRegistration.nearest(frozenCandidates, tap, radius.toDouble())?.center
+            RegistrationKind.SHEET_CORNERS -> MarkerSnapper.snapCorner(frame, tap, Corner.entries[i], radius)
+        }
         val point = snapped ?: tap
         val marks = st.marks + point
         set { it.copy(marks = marks, markHint = if (marks.size < 4) hintFor(marks.size) else "", markWarning = if (snapped == null) "Couldn't lock onto it — tap closer or zoom in, or keep this point." else null) }
         if (marks.size == 4) {
-            val sheetPts = target.registrationPointsSheet()
-            val h = runCatching { Homography.fromCorrespondences(marks, sheetPts) }.getOrNull()
-            if (h == null) { set { it.copy(marks = emptyList(), markHint = hintFor(0), markWarning = "These points don't form a sheet — try again.") }; return@launch }
-            val ref = runCatching { MovementReference.capture(frame, marks) }.getOrNull()
-            applyRegistration(marks, h, ref, quick = false)
+            // Dots: the order the user tapped in does not matter.
+            val pts = if (target.registration == RegistrationKind.DOTS) AutoRegistration.order(marks) { toDisplay(it, frame.width, frame.height) } else marks
+            register(frame, pts)
         }
     }
 
     fun undoMark() = scope.launch { set { val m = it.marks.dropLast(1); it.copy(marks = m, markHint = hintFor(m.size), markWarning = null) } }
 
-    fun remark() = scope.launch {
-        detector = null; sensitive = null
+    fun remark() = scope.launch { remarkNow(null) }
+
+    private fun remarkNow(banner: String?) {
+        detector = null; sensitive = null; movement = null
         camera.setMode(CaptureMode.Auto)
-        set { it.copy(marks = emptyList(), testShots = emptyList(), checks = emptyList(), moved = false, banner = null) }
+        auto = null; autoMisses = 0
+        if (target.registration == RegistrationKind.DOTS) dotsSpacing?.let { (w, h) -> runCatching { BuiltInTargets.dots(w, h) }.getOrNull()?.let { useTarget(it) } }
+        set { it.copy(marks = emptyList(), testShots = emptyList(), checks = emptyList(), moved = false, banner = banner, autoQuad = null, autoAim = null, autoStatus = searchText()) }
         enterPhase(Phase.FRAMING)
     }
+
+    /** Framing: skip the automatic search and tap the points by hand. */
+    fun markByHand() = freezeForMarking()
 
     private suspend fun applyRegistration(marks: List<Vec2>, h: Homography, ref: MovementReference?, quick: Boolean) {
         val s = stream ?: return
@@ -437,9 +614,8 @@ class SessionController(private val c: AppContainer, private val config: Session
         val sheetToImage = h.inverse()
         val region = listOf(Vec2(0.0, 0.0), Vec2(target.sheet.widthMm, 0.0), Vec2(target.sheet.widthMm, target.sheet.heightMm), Vec2(0.0, target.sheet.heightMm))
         val quality = SetupQuality.evaluate(sheetToImage, region, s.width, s.height)
-        val bounds = IntRect(0, 0, s.width, s.height)
-        val r = IntRect.bounding(region.map { sheetToImage.map(it) }, bounds).expand(0.05, bounds)
-        roi = IntRect(r.left and 1.inv(), r.top and 1.inv(), minOf(s.width, (r.right + 1) and 1.inv()), minOf(s.height, (r.bottom + 1) and 1.inv()))
+        roi = roiFor(sheetToImage, s.width, s.height)
+        roiPoints = marks
         // Exposure plan from the current AE values and the paper brightness inside the ROI (§4.3).
         val ae = camera.lastAe
         val luma = frozenFrame?.let { meanLuma(it, roi!!) } ?: 120.0
@@ -449,18 +625,37 @@ class SessionController(private val c: AppContainer, private val config: Session
         plan = p
         camera.setMode(CaptureMode.Detection(p))
         rebuildDetectors()
+        lastMovement = null
         movement = ref?.let { MovementMonitor(it) }
         set { it.copy(quality = quality, plan = p, marks = marks, testShots = emptyList(), testWeak = false) }
         enterPhase(Phase.CHECKS)
         refreshChecks()
         if (settings.clickConfirmation) startMic()
+        dbg("registered target=${target.id} points=${marks.joinToString(" ") { "%.1f,%.1f".format(java.util.Locale.ROOT, it.x, it.y) }} roi=${roi} plan=${p.mode} exp=${p.exposureNs} iso=${p.iso} fps=${p.fps} quick=$quick")
         if (quick) {
-            // Quick start (US-02): check that the target has not moved, then go live.
-            delay(1500)
-            val mvStatus = lastFrameCopyForChecks?.let { f -> movement?.check(f) }
-            if (mvStatus == null || mvStatus is MovementStatus.Stable) startLive()
-            else set { it.copy(banner = "The target or phone moved since last time — mark the target again.") }
+            // Quick start (US-02): the camera thread checks that the target is where it was (it follows small
+            // shifts); go live only when that is confirmed.
+            if (movement == null) { startLive(); return }
+            var waited = 0
+            while (waited < 5000) {
+                delay(100); waited += 100
+                when (lastMovement) {
+                    is MovementStatus.Stable, is MovementStatus.Drift -> { startLive(); return }
+                    is MovementStatus.Moved -> { remarkNow("The target or phone moved since last time — find the target again."); return }
+                    else -> Unit
+                }
+                if (phase != Phase.CHECKS) return
+            }
+            set { it.copy(banner = "Couldn't confirm the target is where it was. Check the picture, then press Start or re-mark.") }
         }
+    }
+
+    /** The detection region: the sheet (dots: the rectangle plus a margin, shots land outside the dots too). */
+    private fun roiFor(sheetToImage: Homography, w: Int, h: Int): IntRect {
+        val region = listOf(Vec2(0.0, 0.0), Vec2(target.sheet.widthMm, 0.0), Vec2(target.sheet.widthMm, target.sheet.heightMm), Vec2(0.0, target.sheet.heightMm))
+        val bounds = IntRect(0, 0, w, h)
+        val r = IntRect.bounding(region.map { sheetToImage.map(it) }, bounds).expand(if (target.registration == RegistrationKind.DOTS) 0.12 else 0.05, bounds)
+        return IntRect(r.left and 1.inv(), r.top and 1.inv(), minOf(w, (r.right + 1) and 1.inv()), minOf(h, (r.bottom + 1) and 1.inv()))
     }
 
     private fun meanLuma(f: ArrayFrame, r: IntRect): Double {
@@ -482,13 +677,13 @@ class SessionController(private val c: AppContainer, private val config: Session
         val p = plan
         val rows = ArrayList<CheckRow>()
         if (q != null) {
-            rows += CheckRow("Target size", when (q.verdict) { SetupQuality.Verdict.GOOD -> CheckState.OK; SetupQuality.Verdict.FAIR -> CheckState.WARN; else -> CheckState.FAIL },
+            rows += CheckRow("Target size", when (q.verdict) { SetupQuality.Verdict.GOOD -> CheckState.OK; else -> CheckState.WARN },
                 "%.1f px/mm".format(q.pxPerMm) + when {
                     SetupQuality.Hint.ZOOM_IN in q.hints -> " — zoom in"
                     SetupQuality.Hint.MOVE_CLOSER in q.hints -> " — move the phone closer"
                     else -> ""
                 })
-            rows += CheckRow("View angle", if (q.viewAngleDeg < 35) CheckState.OK else if (q.viewAngleDeg < 50) CheckState.WARN else CheckState.FAIL,
+            rows += CheckRow("View angle", if (q.viewAngleDeg < 35) CheckState.OK else CheckState.WARN,
                 "%.0f°".format(q.viewAngleDeg) + if (q.viewAngleDeg >= 35) " — put the phone more in front of the target" else "")
         }
         if (p != null) {
@@ -548,14 +743,31 @@ class SessionController(private val c: AppContainer, private val config: Session
             val testCount = _state.value.testShots.size
             if (sensitiveCount > testCount + 1) set { it.copy(testWeak = true) }
         }
+        if (mv != null && mv !is MovementStatus.Stable) dbg("movement $mv", frameTs)
+        if (mv is MovementStatus.Drift && !_state.value.moved) followDrift(mv.points)
         if (mv is MovementStatus.Moved && !_state.value.moved) {
             haptics.warn()
-            set { it.copy(moved = true, banner = "Target or phone moved — re-mark the target to keep scoring accurate") }
-            pauseDrill(PauseReason.TARGET_MOVED)
+            set { it.copy(moved = true, banner = "Target or phone moved — find the target again to keep scoring accurate") }
+            if (phase == Phase.LIVE) pauseDrill(PauseReason.TARGET_MOVED)
         }
         fusion?.let { f ->
             for (v in f.advance(frameTs)) onAudioVerdict(v)
             set { it.copy(clickHeardRate = f.heardRate, clickOffsetMs = f.learnedOffsetNs?.div(1_000_000), micSilent = mic?.silentInput == true) }
+        }
+    }
+
+    /** Small shift of the picture: move the registration with it (and the detection region once it is off by 2 %). */
+    private fun followDrift(points: List<Vec2>) {
+        val s = stream ?: return
+        val sheet = target.registrationPointsSheet()
+        val h = runCatching { Homography.fromCorrespondences(points, sheet) }.getOrNull() ?: return
+        imageToSheet = h
+        set { it.copy(marks = points) }
+        val off = points.indices.maxOfOrNull { i -> roiPoints.getOrNull(i)?.let { (points[i] - it).length() } ?: 0.0 } ?: 0.0
+        if (off > maxOf(s.width, s.height) * 0.02) {
+            roi = roiFor(h.inverse(), s.width, s.height)
+            roiPoints = points
+            rebuildDetectors()
         }
     }
 
@@ -566,6 +778,7 @@ class SessionController(private val c: AppContainer, private val config: Session
     }
 
     private suspend fun onShot(s: PixelShot) {
+        dbg("shot id=${s.id} px=%.1f,%.1f conf=%.2f peak=%d color=%d phase=$phase".format(java.util.Locale.ROOT, s.centroidPx.x, s.centroidPx.y, s.confidence, s.peakDelta, s.peakColor), s.onsetNs)
         val real = mapShot(s.centroidPx) ?: return
         val score = scorer.score(real, settings.caliberMm)
         val flags = mutableSetOf<ShotFlag>()
@@ -610,6 +823,7 @@ class SessionController(private val c: AppContainer, private val config: Session
     private fun flagBits(f: Set<ShotFlag>): Int = f.fold(0) { acc, x -> acc or (1 shl x.ordinal) }
 
     private suspend fun onAudioVerdict(v: AudioVerdict) {
+        dbg("audio $v")
         when (v) {
             is AudioVerdict.Heard -> {
                 set { st -> st.copy(shots = st.shots.map { if (it.id == v.shotId) it.copy(heard = true, confidence = minOf(1.0, it.confidence + 0.2)) else it },
@@ -649,7 +863,7 @@ class SessionController(private val c: AppContainer, private val config: Session
         if (phase != Phase.CHECKS) return@launch
         val p = plan ?: return@launch
         val h = imageToSheet ?: return@launch
-        val saved = SavedSetup(config.targetId, placement.printScale, config.distanceM, camera.currentZoom, stream!!.width, stream!!.height,
+        val saved = SavedSetup(target.id, placement.printScale, config.distanceM, camera.currentZoom, stream!!.width, stream!!.height,
             h.h.toList(), _state.value.marks, movementRef, calibration)
         val setupJson = json.encodeToString(SavedSetup.serializer(), saved)
         val now = System.currentTimeMillis()
@@ -658,7 +872,7 @@ class SessionController(private val c: AppContainer, private val config: Session
         setupId = sId
         c.settings.update { it.copy(lastSetupId = sId) }
         val id = c.sessions.sessions.insert(SessionEntity(
-            startedAt = now, targetId = config.targetId, drillId = drill.id, distanceM = config.distanceM, printScale = placement.printScale,
+            startedAt = now, targetId = target.id, drillId = drill.id, distanceM = config.distanceM, printScale = placement.printScale,
             caliberMm = settings.caliberMm, setupJson = setupJson,
         ))
         sessionId = id
@@ -762,9 +976,14 @@ class SessionController(private val c: AppContainer, private val config: Session
 
     private fun startMic() {
         if (mic != null) return
-        val f = ShotAudioFusion()
-        val m = MicClickSource(c.appContext, c.clocks) { click -> scope.launch { f.onClick(click) } }
-        if (m.start()) { mic = m; fusion = f } else set { it.copy(banner = "Microphone unavailable — click confirmation is off for this session") }
+        // The microphone also runs for the debug recording when click confirmation is off; then there is no fusion.
+        val f = if (settings.clickConfirmation) ShotAudioFusion() else null
+        val m = MicClickSource(c.appContext, c.clocks) { click ->
+            recorder?.note("click snr=%.1f high=%.2f decay=%.0f ms".format(java.util.Locale.ROOT, click.snr, click.highFraction, click.decayMs), click.timeNs)
+            if (f != null) scope.launch { f.onClick(click) }
+        }
+        m.pcmTap = recorder?.let { r -> r::onPcm }
+        if (m.start()) { mic = m; fusion = f } else if (f != null) set { it.copy(banner = "Microphone unavailable — click confirmation is off for this session") }
     }
 
     // ---------------------------------------------------------------- debug clip (D17)
@@ -779,7 +998,7 @@ class SessionController(private val c: AppContainer, private val config: Session
         val header = ClipHeader(
             device = "${Build.MANUFACTURER} ${Build.MODEL}", roi = r, fps = p?.fps ?: 30,
             planJson = p?.let { json.encodeToString(ExposurePlan.serializer(), it) } ?: "",
-            homography = imageToSheet?.h?.toList(), notes = "target=${config.targetId}",
+            homography = imageToSheet?.h?.toList(), notes = "target=${target.id}",
         )
         clipUntilNs = c.clocks.bootNow() + seconds * 1_000_000_000L
         clipWriter = OdfClipWriter(file.outputStream(), header)
@@ -804,6 +1023,7 @@ class SessionController(private val c: AppContainer, private val config: Session
         }
         finishClip()
         camera.close()
+        stopRecording()
         mic?.stop(); mic = null
     }
 
@@ -814,11 +1034,12 @@ class SessionController(private val c: AppContainer, private val config: Session
         if (phase == Phase.ERROR || phase == Phase.FINISHED || phase == Phase.STARTING) return@launch
         val id = c.cameras.backCameraId() ?: return@launch
         val s = stream ?: return@launch
-        try { camera.open(id, s) { onFrame(it) } } catch (e: Exception) { fail("Could not reopen the camera: ${e.message}"); return@launch }
+        try { openCamera(id, s) } catch (e: Exception) { fail("Could not reopen the camera: ${e.message}"); return@launch }
         camera.setZoom(_state.value.zoom)
         plan?.takeIf { phase == Phase.CHECKS || phase == Phase.LIVE }?.let { camera.setMode(CaptureMode.Detection(it)) }
         rebuildDetectors()
         if (settings.clickConfirmation && (phase == Phase.CHECKS || phase == Phase.LIVE)) startMic()
+        recorder?.let { r -> mic?.let { it.pcmTap = r::onPcm } }
         if (interrupted) {
             interrupted = false
             sessionId?.let { c.sessions.sessions.setStatus(it, SessionStatus.ACTIVE, null) }
@@ -831,8 +1052,9 @@ class SessionController(private val c: AppContainer, private val config: Session
         c.captureVolumeKeys = false
         pendingTicks.forEach { it.cancel() }
         finishClip()
-        mic?.stop(); mic = null
         camera.release()
+        stopRecording()
+        mic?.stop(); mic = null
         audio.release()
     }
 

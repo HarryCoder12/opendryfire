@@ -138,6 +138,8 @@ class MicClickSource(private val context: Context, private val clocks: AndroidCl
         private set
     var sourceName: String = ""
         private set
+    /** TEMPORARY debug recording (DebugRecorder): receives every PCM block with the BOOTTIME of its first sample. */
+    @Volatile var pcmTap: ((ShortArray, Int, Long) -> Unit)? = null
 
     fun hasPermission() = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
@@ -182,6 +184,7 @@ class MicClickSource(private val context: Context, private val clocks: AndroidCl
                 for (i in 0 until n) if (block[i].toInt() != 0) { anyNonZero = true; break }
                 silentBlocks = if (anyNonZero) 0 else silentBlocks + 1
                 silentInput = silentBlocks > 500 // 5 s of exact zeros: privacy toggle or blocked mic (DEVICE_PORTING A10)
+                pcmTap?.invoke(block, n, firstNs)
                 out.clear()
                 det.process(block, 0, n, firstNs, out)
                 noiseFloor = det.noiseFloor

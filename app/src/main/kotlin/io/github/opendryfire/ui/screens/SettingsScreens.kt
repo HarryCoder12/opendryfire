@@ -53,6 +53,7 @@ import io.github.opendryfire.core.common.LengthUnit
 import io.github.opendryfire.core.common.MainsFrequency
 import io.github.opendryfire.core.detect.ExposurePlanner
 import io.github.opendryfire.data.AppSettings
+import io.github.opendryfire.debug.DebugRecorder
 import io.github.opendryfire.ui.components.SectionTitle
 import io.github.opendryfire.ui.components.TopBar
 import io.github.opendryfire.ui.theme.OdfIcons
@@ -94,6 +95,7 @@ fun SettingsScreen(onBack: () -> Unit) = Screen {
         micDenied = !ok
         if (ok) upd { it.copy(clickConfirmation = true) }
     }
+    val debugMicLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     TopBar("Settings", onBack)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
         SectionTitle("Battery & performance")
@@ -131,6 +133,17 @@ fun SettingsScreen(onBack: () -> Unit) = Screen {
         SwitchRow("Vibrate on each shot", checked = s.haptics) { v -> upd { it.copy(haptics = v) } }
         SwitchRow("Range layout by default", "Big numbers readable from 5 m.", s.rangeLayoutDefault) { v -> upd { it.copy(rangeLayoutDefault = v) } }
         SwitchRow("Dark theme", "Easier on the eyes in a dim room; saves power on OLED screens.", s.darkTheme) { v -> upd { it.copy(darkTheme = v) } }
+
+        SectionTitle("Debugging (temporary)")
+        SwitchRow("Record video and sound of each session",
+            if (DebugRecorder.supported) "For bug reports: saves what the camera sees and the microphone hears to Movies/OpenDryFire (in your gallery), plus an event log in Download/OpenDryFire. About 100 MB per minute. Nothing is sent anywhere. Turn it off when you are done."
+            else "Needs Android 10 or newer.",
+            s.debugRecording && DebugRecorder.supported) { v ->
+            if (!DebugRecorder.supported) return@SwitchRow
+            upd { it.copy(debugRecording = v) }
+            // Sound is optional: without the microphone permission the video is recorded silent.
+            if (v && context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) debugMicLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
 
         SectionTitle("Units & region")
         ChipRow("Length", listOf(LengthUnit.MM to "mm", LengthUnit.CM to "cm", LengthUnit.INCH to "inch"), s.lengthUnit) { v -> upd { it.copy(lengthUnit = v) } }

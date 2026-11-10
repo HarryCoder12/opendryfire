@@ -121,7 +121,8 @@ A built-in tool that measures the laser device's pulse with the phone camera. It
 | T8 | **Print scale check:** every printed target has a 100 mm check bar. On the first print, the app asks the user to measure the bar and enter the real length. *Scores are not affected by a wrong print scale,* because registration uses the printed markers, which scale together with the rings. The correction (stored per printer) fixes physical sizes and angular values (cm, MOA, MIL). Outside 90–110 % the user is asked to reprint at actual size. | M |
 | T9 | **Any sheet** mode for users without a printer or with their own targets: register any rectangle of known size (A4, Letter or custom). Scoring is group-only, with an optional aim point set by tapping. | M |
 | T10 | **Setup quality check:** after registration, compute the target resolution (px/mm) and the view angle. Warn when precision will suffer, with a concrete fix ("zoom in", "move the phone closer", "less steep angle"). | M |
-| T11 | **Movement detection:** compare small image patches at the registration points about twice a second. If the phone or the target moved, pause scoring, flag affected shots and ask the user to re-register. | M |
+| T11 | **Movement detection:** compare small image patches at the registration points about twice a second. Small shifts are followed automatically (sub-pixel); shadows over the points are ignored. Only a large move pauses scoring, flags affected shots and asks the user to find the target again. | M |
+| T12 | **Own target with 4 drawn dots** (US-39): the user draws 4 black dots around any target and enters their spacing. The app finds the dots on the live picture (any light, the shooter's shadow, dim rooms, perspective) and the user only confirms. Printed ArUco sheets use the same automatic search. Manual taps snap onto the dots. | M |
 | T7 | Multiple targets in one camera view (up to ~9 zones, as LASR does) for transitions and multi-target drills. | S |
 
 ### 4.3 Scoring
@@ -241,6 +242,9 @@ In short: Kotlin, Jetpack Compose, Camera2, and a pure-Kotlin detection core tha
 | 2026-11-09 | **Process:** 1) requirements (this doc) → 2) implementation plan → 3) implementation. |
 | 2026-11-09 | **Shots on the black of the target must be detected** (D3): background-relative luma threshold + colour rise over the background colour. Verified on a 120 fps recording (one shot fully inside the black). |
 | 2026-11-09 | **Click confirmation (D18)** added at the user's request, as confirmation and miss hint only. Two recordings: every laser shot had a click 150–205 ms after the camera time (stable within ±3 ms per phone/recording). |
+| 2026-11-09 | **Automatic registration from 4 drawn dots (T12, US-39)** at the user's request, after a new angle and light broke the manual flow. Target size and view angle become warnings, not blockers. |
+| 2026-11-09 | **The shooter's shadow is expected on the target.** Detection, registration and movement checks must work with it (verified on vid3: shadow over the target for the whole clip, 6/6 shots, 0 false). |
+| 2026-11-09 | **Temporary debug recording (US-41)**: video + sound to the gallery for bug reports; off by default, to be removed after the field tests. |
 
 ### Still open
 1. ~~**YMtech pulse length.**~~ **Measured 2026-11-09** from a Pixel 8a 120 fps slow-motion clip (`corpus/raw/vid2`, metadata `com.android.capture.fps = 120`): the dot is visible in 2 consecutive frames for 4 of 5 shots and 4 frames once, so the pulse is **≤ 16.7 ms** (typically one pulse straddling a frame boundary). At 30 fps it shows in a single frame. A 240 fps clip would narrow it further.

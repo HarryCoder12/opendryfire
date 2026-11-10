@@ -47,6 +47,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -166,26 +169,41 @@ fun HomeScreen(
 /** SCR-03 New session. */
 @Composable
 fun NewSessionScreen(presetDrill: String?, onBack: () -> Unit, onStart: (SessionConfig) -> Unit) = Screen {
+    val c = LocalContext.current.container
+    val scope = rememberCoroutineScope()
     var target by remember { mutableStateOf(BuiltInTargets.all.first()) }
     var drill by remember { mutableStateOf(BuiltInDrills.byId(presetDrill ?: "") ?: BuiltInDrills.freePractice) }
     var scale by remember { mutableDoubleStateOf(1.0) }
     var distanceText by remember { mutableStateOf("5") }
-    var anySheet by remember { mutableStateOf(false) }
+    /** 0 = printed target, 1 = any sheet (tap corners), 2 = own target with 4 dots (US-39). */
+    var mode by remember { mutableIntStateOf(0) }
     var sheetW by remember { mutableStateOf("210") }
     var sheetH by remember { mutableStateOf("297") }
-    LaunchedEffect(drill) { drill.targetIds.firstOrNull()?.let { id -> BuiltInTargets.byId(id)?.let { target = it; anySheet = false } } }
+    var dotsW by remember { mutableStateOf("") }
+    var dotsH by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) { val st = c.settings.current(); if (dotsW.isEmpty()) dotsW = st.dotsWidthMm.toString(); if (dotsH.isEmpty()) dotsH = st.dotsHeightMm.toString() }
+    LaunchedEffect(drill) { drill.targetIds.firstOrNull()?.let { id -> BuiltInTargets.byId(id)?.let { target = it; mode = 0 } } }
     TopBar("New session", onBack)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
         SectionTitle("Target")
-        BuiltInTargets.all.forEach { t ->
-            ChoiceRow(t.name, t.description, selected = !anySheet && target.id == t.id) { target = t; anySheet = false; scale = scale.coerceAtMost(t.maxPrintScale()) }
+        ChoiceRow("Your target with 4 dots", "Any target: draw 4 black dots around it. The app finds them by itself.", selected = mode == 2) { mode = 2; scale = 1.0 }
+        if (mode == 2) {
+            Text("Draw 4 solid black dots (about 1 cm) in a rectangle around the target, on white paper. Measure the distance between the dot centres:",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(dotsW, { dotsW = it.filter(Char::isDigit).take(4) }, label = { Text("Across mm") }, modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
+                OutlinedTextField(dotsH, { dotsH = it.filter(Char::isDigit).take(4) }, label = { Text("Down mm") }, modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
+            }
         }
-        ChoiceRow("Any sheet of paper", "No printing needed — tap its 4 corners. Group size only.", selected = anySheet) { anySheet = true; scale = 1.0 }
-        if (anySheet) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        BuiltInTargets.all.forEach { t ->
+            ChoiceRow(t.name, t.description, selected = mode == 0 && target.id == t.id) { target = t; mode = 0; scale = scale.coerceAtMost(t.maxPrintScale()) }
+        }
+        ChoiceRow("Any sheet of paper", "No printing needed — tap its 4 corners. Group size only.", selected = mode == 1) { mode = 1; scale = 1.0 }
+        if (mode == 1) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(sheetW, { sheetW = it.filter(Char::isDigit).take(4) }, label = { Text("Width mm") }, modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
             OutlinedTextField(sheetH, { sheetH = it.filter(Char::isDigit).take(4) }, label = { Text("Height mm") }, modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
         }
-        if (!anySheet) {
+        if (mode == 0) {
             SectionTitle("Print scale")
             val max = target.maxPrintScale()
             Text(if (scale >= 0.999) "Real size" else "%.0f %% — simulates %.0f %% of your distance".format(scale * 100, 100 / scale), style = MaterialTheme.typography.bodyMedium)
@@ -201,12 +219,19 @@ fun NewSessionScreen(presetDrill: String?, onBack: () -> Unit, onStart: (Session
         val dist = distanceText.toDoubleOrNull()?.takeIf { it in 0.5..100.0 }
         val w = sheetW.toDoubleOrNull()?.takeIf { it in 50.0..2000.0 }
         val h = sheetH.toDoubleOrNull()?.takeIf { it in 50.0..2000.0 }
-        val ok = dist != null && (!anySheet || (w != null && h != null))
+        val dw = dotsW.toDoubleOrNull()?.takeIf { it in 20.0..2000.0 }
+        val dh = dotsH.toDoubleOrNull()?.takeIf { it in 20.0..2000.0 }
+        val ok = dist != null && when (mode) { 1 -> w != null && h != null; 2 -> dw != null && dh != null; else -> true }
         Button(onClick = {
-            val id = if (anySheet) BuiltInTargets.anySheet(w!!, h!!).id else target.id
-            onStart(SessionConfig(id, if (anySheet) 1.0 else scale, dist!!, drill.id))
+            val id = when (mode) {
+                1 -> BuiltInTargets.anySheet(w!!, h!!).id
+                2 -> { scope.launch { c.settings.update { it.copy(dotsWidthMm = dw!!.toInt(), dotsHeightMm = dh!!.toInt()) } }; BuiltInTargets.dots(dw!!, dh!!).id }
+                else -> target.id
+            }
+            onStart(SessionConfig(id, if (mode == 0) scale else 1.0, dist!!, drill.id))
         }, enabled = ok, modifier = Modifier.fillMaxWidth().height(56.dp)) { Icon(OdfIcons.Camera, null); Spacer(Modifier.width(8.dp)); Text("Set up the camera") }
-        if (!ok) Text("Enter a distance of 0.5–100 m" + if (anySheet) " and a sheet size of 50–2000 mm" else "", style = MaterialTheme.typography.bodySmall, color = ShotColors.Bad)
+        if (!ok) Text("Enter a distance of 0.5–100 m" + when (mode) { 1 -> " and a sheet size of 50–2000 mm"; 2 -> " and a dot spacing of 20–2000 mm"; else -> "" },
+            style = MaterialTheme.typography.bodySmall, color = ShotColors.Bad)
         Spacer(Modifier.height(24.dp))
     }
 }
@@ -311,12 +336,14 @@ fun DrillsScreen(onBack: () -> Unit, onPick: (DrillDefinition) -> Unit) = Screen
 fun HelpScreen(onBack: () -> Unit, onSafety: () -> Unit) = Screen {
     TopBar("Help", onBack)
     val articles = listOf(
-        "Getting started" to "1) Print a target (Targets & printing) at 100 %. 2) Tape it at eye level on a safe backstop. 3) Put the phone on a stand 1–3 m from the target, or next to you. 4) New session → frame the target → tap the 4 square markers → fire 3 test shots (one on the black) → Start.",
+        "Getting started" to "1) Print a target (Targets & printing) at 100 %. 2) Tape it at eye level on a safe backstop. 3) Put the phone on a stand 1–3 m from the target, or next to you. 4) New session → frame the target → the app finds the 4 square markers, you confirm → fire 3 test shots (one on the black) → Start.",
+        "Your own target (4 dots)" to "Use any paper target: draw 4 solid black dots (about 1 cm, a thick marker works) in a rectangle around it, on white paper, and measure the distance between the dot centres. Choose \"Your target with 4 dots\" and enter the two distances. The app finds the dots and the bull by itself; you only confirm the green outline. Scoring is group size only.",
         "Shots are not detected" to "Check the laser battery and that the dot is inside the sheet. Dim very bright light (sun on the paper). Zoom in so the sheet fills the picture. Run the laser profiler once. On black areas the dot is much dimmer — the test shots calibrate for it.",
-        "Phantom shots" to "Lamps that blink (router LEDs, TVs) are masked after a few repeats. Keep moving shadows away from the paper. A strong light switching on is ignored automatically.",
+        "Phantom shots" to "Lamps that blink (router LEDs, TVs) are masked after a few repeats. Your own shadow on the target is fine — it changes slowly and has no colour, while a shot is a short red flash. A strong light switching on is ignored automatically.",
         "Timing seems off" to "Use the phone speaker, not Bluetooth headphones (they add 0.15–0.3 s). Battery saver mode halves the frame rate (timing ±17 ms). With click confirmation on, times are refined by the trigger sound.",
         "Click confirmation" to "When enabled in Settings, the microphone listens for the trigger click. A shot that was also heard gets an ear icon. A click without a visible dot is offered as a possible miss. Sound is analysed on the phone and never saved.",
-        "Target moved" to "If the paper or the phone moves, the app pauses and asks you to re-mark the target, so the scores stay accurate.",
+        "Target moved" to "Small shifts (the stand sagging, a light bump) are followed automatically. If the paper or the phone moves more, the app pauses and asks you to find the target again, so the scores stay accurate.",
+        "Debug recording" to "For bug reports (temporary): Settings → Debugging records what the camera sees and the microphone hears to Movies/OpenDryFire, with an event log in Download/OpenDryFire. Send these files with your report. Turn it off afterwards — the videos are large.",
         "Privacy" to "The app has no internet permission. Nothing leaves your phone unless you export or share it yourself.",
     )
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {

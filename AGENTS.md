@@ -21,7 +21,7 @@ export JAVA_HOME=~/odf-toolchain/jdk ANDROID_HOME=~/odf-toolchain/android-sdk   
 |---|---|---|
 | `core/` | All algorithms. Pure Kotlin, unit-tested with synthetic data. **Put new logic here when it can live here.** | no |
 | `app/` | Android shell: Camera2, AudioTrack/AudioRecord, Room, DataStore, Compose UI | yes |
-| `tools/detector-cli/` | Runs `:core` on `.odfclip` recordings: `run`, `profile`, `fuse`, `bench` | no |
+| `tools/detector-cli/` | Runs `:core` on `.odfclip` recordings and photos: `run`, `profile`, `fuse`, `bench`, `track`, `dots`, `dotsbench` | no |
 | `tools/video_to_odfclip.py` | mp4 → `.odfclip` (OpenCV). Use `--fps` for slow-motion files. | – |
 | `docs/` | The spec (see below). Decisions are numbered (D*, T*, R*, U*, N*, US-*). Cite them in code comments. | – |
 
@@ -33,7 +33,9 @@ export JAVA_HOME=~/odf-toolchain/jdk ANDROID_HOME=~/odf-toolchain/android-sdk   
 | `detect/Profiles.kt` | `DetectorConfig` (all thresholds; defaults tuned on real Pixel 8a footage), `LaserProfile`, `Calibration`, `DetectorConfig.from(profile, plan, calibration)`, `.sensitive()` |
 | `detect/Profiler.kt` | `PulseProfiler` (red and green colour-gated detectors; picks the colour that sees more pulses) and `SensitivityCalibrator` (3 test shots → `Calibration`; shots on black are normalised by background) |
 | `detect/ExposurePlanner.kt` | Stream/fps choice, manual exposure/ISO plan, mains-flicker handling, `verdict()` (laser compatibility) |
-| `detect/Vision.kt` | `MarkerSnapper` (tap → snap onto an ArUco marker or sheet corner), `MovementMonitor`/`MovementReference` (target-moved check) |
+| `detect/Vision.kt` | `MarkerSnapper` (tap → snap onto an ArUco marker or sheet corner), `MovementMonitor`/`MovementReference`: NCC patch tracking, returns `Stable` / `Drift(points)` (followed, sub-pixel) / `Occluded` (shadow, hand) / `Moved` (only at the search edge or most points lost twice) |
+| `detect/DotFinder.kt` | Automatic registration (T12): dark compact blobs via a multi-scale closing ratio `1 − luma/closing` (shadow-invariant), noise-relative thresholds, paper-ring test, then the best convex quad. Real-photo bench: `detector-cli dotsbench corpus/raw/photos2/target2 corpus/raw/photos2/truth.txt` (expect 108/108) |
+| `detect/AutoRegistration.kt` | Orders found points TL,TR,BR,BL as the user sees them, turns the dot spacing to match the picture, finds the bull between the dots |
 | `detect/Frames.kt` | `FrameView` interface (luma rows + V rows), `FrameMeta`, `ArrayFrame` |
 | `audio/ClickDetector.kt` | Trigger-click detector (D18): 2.5 kHz high-pass, 1 ms RMS blocks, log noise floor; onset SNR ≥ 6 and a 3× rise; decay ≤ 80 ms; high-band share ≥ 0.35 |
 | `audio/ShotAudioFusion.kt` | Matches clicks to camera shots. It learns the audio↔camera offset (median ± MAD) and emits `AudioVerdict` (Heard / NotHeard / HeardNotSeen). It ignores the app's own beeps (`onSelfSound`). |
@@ -54,7 +56,8 @@ Tests are in `core/src/test/.../` (`DetectorTest`, `AudioTest`, `GeometryTest`, 
 | `MainActivity.kt` | Volume-key capture, `Routes`, `OdfNavHost` (Compose Navigation), theme from settings |
 | `camera/Camera.kt` | `AndroidClocks` (everything is CLOCK_BOOTTIME ns), `CameraRepository` (capabilities), `CameraController`. The controller uses one YUV ImageReader on its own HandlerThread; frames go synchronously to a sink and close right after, so **copy what you keep**. It has two capture modes, `Auto` and `Detection(plan)`. `ImageFrameView` honours row and pixel strides. |
 | `audio/Audio.kt` | `TimerAudio` (ramped beeps; `play()` returns the real output BOOTTIME), `Haptics`, `MicClickSource` (AudioRecord UNPROCESSED / VOICE_RECOGNITION → `ClickDetector`) |
-| `session/SessionController.kt` | **The live session ViewModel.** Phases: STARTING → FRAMING → MARKING → CHECKS → LIVE → FINISHED/ERROR. Threads: `onFrame` runs on the camera thread (detection, preview, movement, clip). Every state change runs on the single `odf-session` thread (`scope`). The UI only reads `state`. It handles DB writes, drill dispatch, mic fusion, quick start and lifecycle (camera and mic released in the background). |
+| `debug/DebugRecorder.kt` | TEMPORARY (US-41): H.264 from a second camera output + AAC from the app's mic → MediaStore Movies/OpenDryFire, event log → Download/OpenDryFire. Remove this file and its guarded calls to drop the feature. |
+| `session/SessionController.kt` | **The live session ViewModel.** FRAMING runs `DotFinder` about once a second on a background core (`autoBusy`) and offers "Use this target"; movement is checked on the camera thread in CHECKS and LIVE, `Drift` updates the homography (`followDrift`). Phases: STARTING → FRAMING → MARKING → CHECKS → LIVE → FINISHED/ERROR. Threads: `onFrame` runs on the camera thread (detection, preview, movement, clip). Every state change runs on the single `odf-session` thread (`scope`). The UI only reads `state`. It handles DB writes, drill dispatch, mic fusion, quick start and lifecycle (camera and mic released in the background). |
 | `data/Db.kt` | Room entities (Session, StringRun, Shot, Setup), DAOs, `SessionRepository` |
 | `data/Settings.kt` | `AppSettings` and `SettingsRepository` (DataStore). **To add a setting:** add a field + key + read/write here, then a row in `SettingsScreens.kt`. |
 | `render/TargetRenderer.kt` | Draws targets and ArUco markers with android.graphics (screen and PDF). `TargetPrinter` handles the system print dialog. |
@@ -80,11 +83,13 @@ Resources: `res/drawable/ic_launcher_*.xml` (adaptive and monochrome launcher ic
 
 1. **Permissions:** only CAMERA, RECORD_AUDIO (opt-in) and VIBRATE. `verifyPermissions` in `app/build.gradle.kts`
    fails the build otherwise. Never add INTERNET; the manifest also strips common ones with `tools:node="remove"`.
-2. Audio and frames are processed in memory and never stored, except a user-requested debug clip in `cache/exports/`.
+2. Audio and frames are processed in memory and never stored, except a user-requested debug clip in `cache/exports/` and the opt-in temporary debug recording (US-41).
 3. Do not block the camera thread. Do heavy or async work through `scope.launch` (session thread) and copy frames first.
 4. One timebase: CLOCK_BOOTTIME ns everywhere (`AndroidClocks`).
-5. Detector changes: run `:core:test` and `detector-cli bench`. If you have the real clips in `corpus/raw`, convert
+5. Video orientation: phone videos carry a rotation flag; the app sees the unrotated sensor image. Convert with
+   `video_to_odfclip.py --sensor-orientation` or ROIs and coordinates will not match (vid3 showed "0 shots" otherwise).
+6. Detector changes: run `:core:test` and `detector-cli bench`. If you have the real clips in `corpus/raw`, convert
    and `run` them too. Expected: 5/5 shots on vid1 and vid2, 0 false positives.
-6. Keep the APK small: no new heavy libraries (CameraX, OpenCV, icon packs) without a strong reason. Release ≈ 1.8 MB.
-7. Every source file starts with `// SPDX-License-Identifier: GPL-3.0-or-later`.
-8. Write user-facing texts in plain, short English. Each screen offers a way back; there are no dead ends (the smoke tests check this).
+7. Keep the APK small: no new heavy libraries (CameraX, OpenCV, icon packs) without a strong reason. Release ≈ 1.8 MB.
+8. Every source file starts with `// SPDX-License-Identifier: GPL-3.0-or-later`.
+9. Write user-facing texts in plain, short English. Each screen offers a way back; there are no dead ends (the smoke tests check this).

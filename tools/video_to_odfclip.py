@@ -2,7 +2,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Convert an ordinary phone video (e.g. a slow-motion recording) into an .odfclip for detector-cli.
 
-usage: python3 video_to_odfclip.py input.mp4 output.odfclip [--fps 240] [--roi x,y,w,h] [--max-width 960]
+usage: python3 video_to_odfclip.py input.mp4 output.odfclip [--fps 240] [--roi x,y,w,h] [--max-width 960] [--sensor-orientation]
+
+--sensor-orientation ignores the rotation flag of phone videos, so frames (and --roi) are in sensor
+orientation like the app sees them. Without it OpenCV rotates frames upright first.
 
 Requires opencv-python (pip install opencv-python-headless). Timestamps are synthesized from the
 frame rate (stock camera videos carry no exposure metadata), so timings are approximate.
@@ -14,8 +17,10 @@ p = argparse.ArgumentParser()
 p.add_argument("input"); p.add_argument("output")
 p.add_argument("--fps", type=float, default=None, help="capture fps (slow-motion files often report playback fps)")
 p.add_argument("--roi", default=None); p.add_argument("--max-width", type=int, default=960)
+p.add_argument("--sensor-orientation", action="store_true", help="do not apply the video rotation flag")
 a = p.parse_args()
 cap = cv2.VideoCapture(a.input)
+if a.sensor_orientation: cap.set(cv2.CAP_PROP_ORIENTATION_AUTO, 0)
 if not cap.isOpened(): sys.exit("cannot open video")
 fps = a.fps or cap.get(cv2.CAP_PROP_FPS) or 30.0
 ok, frame = cap.read()

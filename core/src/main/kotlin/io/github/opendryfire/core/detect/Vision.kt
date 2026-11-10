@@ -127,57 +127,118 @@ class MovementReference(val points: List<Vec2>, val patchSize: Int, val patches:
 
 sealed interface MovementStatus {
     data object Stable : MovementStatus
+    /**
+     * The picture shifted a little (phone stand sagging, table bumped lightly): [points] are where the registration
+     * points are now. The session follows this instead of stopping (vid3: 6 px of drift in 37 s).
+     */
+    data class Drift(val points: List<Vec2>, val shiftPx: Double) : MovementStatus
+    /** Moved too far to follow (or most points lost twice in a row): the target must be registered again. */
     data class Moved(val maxShiftPx: Double) : MovementStatus
+    /** Too few points visible to tell (shadow edge or a hand over them); nothing changes. */
     data object Occluded : MovementStatus
 }
 
-class MovementMonitor(private val ref: MovementReference, private val searchPx: Int = 6, private val maxShiftPx: Double = 2.0) {
+/**
+ * Follows the registration points (T11) with normalised cross-correlation of the original reference patches.
+ * NCC ignores brightness and contrast changes, so a shadow covering a patch evenly does not matter. A shadow edge
+ * through a patch lowers its score; such points are treated as not visible, never as moved. Small consistent
+ * shifts are tracked with sub-pixel precision and reported as [MovementStatus.Drift]. Only a shift beyond the search
+ * range, or most points lost on two checks in a row, is [MovementStatus.Moved].
+ */
+class MovementMonitor(
+    private val ref: MovementReference,
+    private val searchPx: Int = 10,
+    private val goodNcc: Double = 0.7,
+    private val lostNcc: Double = 0.5,
+) {
     private val p = ref.patchSize
-    private val win = ByteArray((p + 2 * searchPx) * (p + 2 * searchPx))
+    private val ws = p + 2 * searchPx
+    private val win = ByteArray(ws * ws)
+    private val nccMap = DoubleArray((2 * searchPx + 1) * (2 * searchPx + 1))
+    private val patchMean = DoubleArray(ref.patches.size)
+    private val patchVar = DoubleArray(ref.patches.size)
+    private var bigCount = 0
 
-    /** Best NCC and shift for each reference point. */
-    fun measure(frame: FrameView): List<Pair<Double, Vec2>> = ref.points.mapIndexed { idx, pt ->
-        val ws = p + 2 * searchPx
-        val x0 = (pt.x.toInt() - p / 2).coerceIn(0, frame.width - p)
-        val y0 = (pt.y.toInt() - p / 2).coerceIn(0, frame.height - p)
-        val wx0 = (x0 - searchPx).coerceIn(0, frame.width - ws)
-        val wy0 = (y0 - searchPx).coerceIn(0, frame.height - ws)
+    /** Where the registration points are now (moves with [MovementStatus.Drift]). */
+    var current: List<Vec2> = ref.points
+        private set
+
+    init {
+        ref.patches.forEachIndexed { i, patch ->
+            var m = 0.0
+            for (b in patch) m += (b.toInt() and 0xFF)
+            m /= patch.size
+            var v = 0.0
+            for (b in patch) { val d = (b.toInt() and 0xFF) - m; v += d * d }
+            patchMean[i] = m; patchVar[i] = v
+        }
+    }
+
+    /** Best NCC and sub-pixel shift (relative to [current]) for each point. */
+    fun measure(frame: FrameView): List<Pair<Double, Vec2>> = current.mapIndexed { idx, pt -> match(frame, idx, pt) }
+
+    private fun match(frame: FrameView, idx: Int, pt: Vec2): Pair<Double, Vec2> {
+        if (frame.width < ws || frame.height < ws) return 0.0 to Vec2.ZERO
+        val cx = pt.x.toInt(); val cy = pt.y.toInt()
+        val wx0 = (cx - p / 2 - searchPx).coerceIn(0, frame.width - ws)
+        val wy0 = (cy - p / 2 - searchPx).coerceIn(0, frame.height - ws)
         for (y in 0 until ws) frame.copyLumaRow(wy0 + y, wx0, ws, win, y * ws)
         val patch = ref.patches[idx]
-        var mp = 0.0
-        for (b in patch) mp += (b.toInt() and 0xFF)
-        mp /= patch.size
-        var vp = 0.0
-        for (b in patch) { val d = (b.toInt() and 0xFF) - mp; vp += d * d }
-        var bestNcc = -1.0; var bestShift = Vec2.ZERO
-        for (sy in 0..(ws - p)) for (sx in 0..(ws - p)) {
-            var mw = 0.0
-            for (y in 0 until p) for (x in 0 until p) mw += (win[(sy + y) * ws + sx + x].toInt() and 0xFF)
-            mw /= (p * p)
-            var cov = 0.0; var vw = 0.0
-            for (y in 0 until p) for (x in 0 until p) {
-                val a = (patch[y * p + x].toInt() and 0xFF) - mp
-                val b = (win[(sy + y) * ws + sx + x].toInt() and 0xFF) - mw
-                cov += a * b; vw += b * b
+        val mp = patchMean[idx]; val vp = patchVar[idx]
+        val n = 2 * searchPx + 1
+        var best = -2.0; var bx = 0; var by = 0
+        for (sy in 0 until n) for (sx in 0 until n) {
+            var sw = 0.0; var sww = 0.0; var spw = 0.0
+            for (y in 0 until p) {
+                val wo = (sy + y) * ws + sx; val po = y * p
+                for (x in 0 until p) {
+                    val w = (win[wo + x].toInt() and 0xFF).toDouble()
+                    sw += w; sww += w * w; spw += ((patch[po + x].toInt() and 0xFF) - mp) * w
+                }
             }
-            val ncc = if (vp > 1 && vw > 1) cov / sqrt(vp * vw) else if (vp <= 1 && vw <= 1) 1.0 else 0.0
-            val shift = Vec2((wx0 + sx - x0).toDouble(), (wy0 + sy - y0).toDouble())
+            val vw = sww - sw * sw / (p * p)
+            val ncc = if (vp > 1 && vw > 1) spw / sqrt(vp * vw) else if (vp <= 1 && vw <= 1) 1.0 else 0.0
+            nccMap[sy * n + sx] = ncc
             // Prefer the smallest shift among (near) equal matches.
-            if (ncc > bestNcc + 1e-6 || (ncc > bestNcc - 1e-6 && shift.length() < bestShift.length())) { bestNcc = maxOf(ncc, bestNcc); bestShift = shift }
+            val d2 = (sx - searchPx) * (sx - searchPx) + (sy - searchPx) * (sy - searchPx)
+            val bd2 = (bx - searchPx) * (bx - searchPx) + (by - searchPx) * (by - searchPx)
+            if (ncc > best + 1e-6 || (ncc > best - 1e-6 && d2 < bd2)) { best = ncc; bx = sx; by = sy }
         }
-        bestNcc to bestShift
+        // Sub-pixel peak: parabola through the neighbours.
+        fun sub(a: Double, b: Double, c: Double): Double { val den = a - 2 * b + c; return if (abs(den) < 1e-9) 0.0 else (0.5 * (a - c) / den).coerceIn(-0.5, 0.5) }
+        val dx = if (bx in 1 until n - 1) sub(nccMap[by * n + bx - 1], best, nccMap[by * n + bx + 1]) else 0.0
+        val dy = if (by in 1 until n - 1) sub(nccMap[(by - 1) * n + bx], best, nccMap[(by + 1) * n + bx]) else 0.0
+        // The reference patch was cut with its top-left at floor(ref) − p/2; the point sits at the same offset in it.
+        val r0 = ref.points[idx]
+        val offX = r0.x - (r0.x.toInt() - p / 2); val offY = r0.y - (r0.y.toInt() - p / 2)
+        val now = Vec2(wx0 + bx + dx + offX, wy0 + by + dy + offY)
+        return best to (now - pt)
     }
 
     fun check(frame: FrameView): MovementStatus {
         val m = measure(frame)
-        val low = m.count { it.first < 0.6 }
-        if (low >= 2) return MovementStatus.Moved(Double.NaN)
-        val maxShift = m.filter { it.first >= 0.6 }.maxOfOrNull { it.second.length() } ?: 0.0
-        if (maxShift > maxShiftPx) return MovementStatus.Moved(maxShift)
-        if (low == 1) return MovementStatus.Occluded
-        return MovementStatus.Stable
+        val good = m.indices.filter { m[it].first >= goodNcc }
+        val lost = m.count { it.first < lostNcc }
+        if (good.size < 2) {
+            if (lost >= 3) return big(Double.NaN)
+            bigCount = 0
+            return MovementStatus.Occluded
+        }
+        val sx = good.map { m[it].second.x }.sorted(); val sy = good.map { m[it].second.y }.sorted()
+        val med = Vec2(sx[sx.size / 2], sy[sy.size / 2])
+        val agreeing = good.filter { (m[it].second - med).length() <= 1.5 }
+        if (agreeing.size < 2) { bigCount = 0; return MovementStatus.Occluded }
+        val atEdge = agreeing.any { abs(m[it].second.x) >= searchPx - 1.0 || abs(m[it].second.y) >= searchPx - 1.0 }
+        if (atEdge) return big(med.length())
+        bigCount = 0
+        if (med.length() <= 0.75) return MovementStatus.Stable
+        // Follow: measured shift for the agreeing points, the common shift for the others.
+        current = current.mapIndexed { i, pt -> pt + (if (i in agreeing) m[i].second else med) }
+        return MovementStatus.Drift(current, med.length())
     }
 
-    @Suppress("unused")
-    private fun near(a: Double, b: Double) = abs(a - b) < 1e-9
+    private fun big(shift: Double): MovementStatus {
+        bigCount++
+        return if (bigCount >= 2) MovementStatus.Moved(shift) else MovementStatus.Occluded
+    }
 }

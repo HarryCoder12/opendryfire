@@ -50,6 +50,11 @@ data class AppSettings(
     /** Show the camera picture during live shooting (costs battery); the rendered target is always shown. */
     val showCameraLive: Boolean = false,
     val darkTheme: Boolean = true,
+    /** Measured distance between the drawn dot centres (US-39); A4 with dots 2 cm in from the edges by default. */
+    val dotsWidthMm: Int = 170,
+    val dotsHeightMm: Int = 257,
+    /** TEMPORARY debug aid: record video + sound of the shooting to Movies/OpenDryFire (DebugRecorder). */
+    val debugRecording: Boolean = false,
 )
 
 class SettingsRepository(private val context: Context) {
@@ -77,6 +82,9 @@ class SettingsRepository(private val context: Context) {
         val battery = booleanPreferencesKey("battery_saver")
         val cameraLive = booleanPreferencesKey("show_camera_live")
         val dark = booleanPreferencesKey("dark_theme")
+        val dotsW = intPreferencesKey("dots_width_mm")
+        val dotsH = intPreferencesKey("dots_height_mm")
+        val debugRec = booleanPreferencesKey("debug_recording")
     }
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -112,6 +120,9 @@ class SettingsRepository(private val context: Context) {
             p[K.battery] = n.batterySaver
             p[K.cameraLive] = n.showCameraLive
             p[K.dark] = n.darkTheme
+            p[K.dotsW] = n.dotsWidthMm.coerceIn(20, 2000)
+            p[K.dotsH] = n.dotsHeightMm.coerceIn(20, 2000)
+            p[K.debugRec] = n.debugRecording
         }
     }
 
@@ -142,5 +153,8 @@ class SettingsRepository(private val context: Context) {
         batterySaver = p[K.battery] ?: false,
         showCameraLive = p[K.cameraLive] ?: false,
         darkTheme = p[K.dark] ?: true,
+        dotsWidthMm = p[K.dotsW] ?: 170,
+        dotsHeightMm = p[K.dotsH] ?: 257,
+        debugRecording = p[K.debugRec] ?: false,
     )
 }

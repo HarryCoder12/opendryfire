@@ -6,7 +6,11 @@ import io.github.opendryfire.core.geometry.AngleMath
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
-enum class RegistrationKind { MARKERS, SHEET_CORNERS }
+/**
+ * MARKERS: the 4 printed ArUco markers. SHEET_CORNERS: the corners of a plain sheet.
+ * DOTS: 4 dots the user drew at the corners of a measured rectangle; the "sheet" is that rectangle (US-39).
+ */
+enum class RegistrationKind { MARKERS, SHEET_CORNERS, DOTS }
 
 @Serializable
 data class SheetSpec(val widthMm: Double, val heightMm: Double)
@@ -45,7 +49,7 @@ data class TargetDefinition(
     /** Registration points in sheet mm, order TL, TR, BR, BL. */
     fun registrationPointsSheet(): List<Vec2> = when (registration) {
         RegistrationKind.MARKERS -> markers.sortedBy { it.arucoId }.map { it.centerMm }
-        RegistrationKind.SHEET_CORNERS -> listOf(
+        RegistrationKind.SHEET_CORNERS, RegistrationKind.DOTS -> listOf(
             Vec2(0.0, 0.0), Vec2(sheet.widthMm, 0.0), Vec2(sheet.widthMm, sheet.heightMm), Vec2(0.0, sheet.heightMm),
         )
     }

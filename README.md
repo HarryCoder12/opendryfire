@@ -16,8 +16,8 @@ share an export yourself.
 | Area | Features |
 |---|---|
 | Shot detection | Finds short laser pulses (≥ ~5 ms) at up to 60 fps (240 fps planned). Works on white paper **and on the black aiming area**: thresholds follow the local background and the dot's colour. Uses a fixed exposure plan, filters shadows, lighting changes and blinking lights, and estimates each shot's onset time with sub-frame accuracy. |
-| Target registration | Tap the 4 printed markers (or the sheet's corners for any paper). Taps snap onto the marker or corner. A homography maps camera pixels to real millimetres. If the target or the phone moves, the app pauses and asks you to re-mark it. |
-| Targets | Built-in printable targets (bullseye, ISSF 10 m air pistol, practical/IPSC-style, any sheet of paper). Print them from the app through the system print dialog. They can be scaled down to simulate a longer distance. A 100 mm bar lets you check the print scale. |
+| Target registration | **Automatic:** the app finds the 4 printed markers, or 4 black dots you drew around any target, on the live picture; you only confirm. It works in dim or uneven light and with your shadow on the target. Manual taps (snapping onto markers, dots or sheet corners) remain as a fallback. A homography maps camera pixels to real millimetres. Small shifts of the phone are followed; a large move pauses the drill and asks you to find the target again. |
+| Targets | Your own target with 4 drawn dots (enter the dot spacing; the bull is found automatically). Built-in printable targets (bullseye, ISSF 10 m air pistol, practical/IPSC-style, any sheet of paper). Print them from the app through the system print dialog. They can be scaled down to simulate a longer distance. A 100 mm bar lets you check the print scale. |
 | Drills / timer | Free practice with groups, timed strings with a random start, a par drill, the Bill drill, draw to first shot and precision. Beeps use the phone speaker; the app warns about Bluetooth latency. Volume keys start and stop strings. The app shows splits, first-shot time and hit factor. |
 | Click confirmation (optional) | An on-device detector for the trigger click (2.5 kHz high-pass, transient shape test). It learns the audio↔camera offset and marks shots as *heard*. A click with no dot is offered as a *possible miss*. It is designed for noisy rooms and longer distances. Audio is analysed in 10 ms blocks in memory and is **never stored**. |
 | Analysis | Score, group size (extreme spread in mm and in angle at your distance), group centre, per-string results, and a shot editor (tap a shot to delete or restore it). Sessions are kept in History. You can export a session as CSV through the share sheet. |
@@ -25,6 +25,7 @@ share an export yourself.
 | Calibration | 3 test shots (one on the black) before each session tune sensitivity to your laser, paper and light. |
 | Battery | Battery saver (30 fps cap). No camera picture while shooting unless you turn it on (the rendered target is shown instead). The screen stays on only during a session. |
 | Range layout | A large-text layout to read from a few metres away. Dark and light theme. |
+| Debug recording (temporary) | Off by default. Records the camera picture and the microphone to Movies/OpenDryFire (gallery) plus an event log in Download/OpenDryFire, for bug reports. Android 10+, no storage permission. Will be removed after the field tests. |
 
 Simplifications compared with the full spec in [`docs/`](docs/): the preview is rendered in greyscale from the
 detection stream (one camera stream saves battery). Video of shots is not stored; only a 10 s debug clip can be
@@ -103,7 +104,15 @@ python3 tools/video_to_odfclip.py PXL_….mp4 clip.odfclip --fps 120 --roi 560,5
 ./gradlew -q :tools:detector-cli:run --args="profile $PWD/clip.odfclip"
 ./gradlew -q :tools:detector-cli:run --args="fuse $PWD/clip.odfclip $PWD/audio.wav --audio-speed 4"
 ./gradlew -q :tools:detector-cli:run --args="bench"
+# Automatic registration on photos, and the movement monitor on a clip
+./gradlew -q :tools:detector-cli:run --args="dots $PWD/photo.jpg"
+./gradlew -q :tools:detector-cli:run --args="dotsbench $PWD/photos $PWD/truth.txt"
+./gradlew -q :tools:detector-cli:run --args="track $PWD/clip.odfclip x,y x,y x,y x,y"
 ```
+
+Phone videos carry a rotation flag, but the app sees the sensor (unrotated) image. Use `--sensor-orientation` with
+`video_to_odfclip.py` so the ROI and coordinates match what the app sees. Debug recordings from the app are already in
+sensor orientation with a rotation flag, so the same applies.
 
 Slow-motion files often report their playback fps; pass the real capture rate with `--fps`. The app can also record a
 10 s debug clip of the target area (session menu → *Record 10 s debug clip*) and share it as a `.odfclip` file.

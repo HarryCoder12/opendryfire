@@ -83,6 +83,8 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import io.github.opendryfire.container
 import io.github.opendryfire.core.common.UnitFormat
+import io.github.opendryfire.core.common.Vec2
+import io.github.opendryfire.core.target.RegistrationKind
 import io.github.opendryfire.core.drill.DrillState
 import io.github.opendryfire.core.drill.ShotFlag
 import io.github.opendryfire.core.drill.StringResult
@@ -209,22 +211,53 @@ private fun PreviewImage(pf: PreviewFrame?, modifier: Modifier = Modifier, overl
 
 @Composable
 private fun FramingView(st: SessionUiState, vm: SessionController, onExit: () -> Unit) {
+    val reg = st.target?.registration
     TopBar("Frame the target", onBack = onExit)
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp).verticalScroll(rememberScrollState())) {
-        Text("Point the camera at the whole sheet, as straight-on as you can. Zoom in until the sheet fills most of the picture, then hold the phone still (a stand helps).",
-            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+        Text(when (reg) {
+            RegistrationKind.DOTS -> "Point the camera at the target so all 4 dots are in the picture. Zoom in until they fill most of it, then hold the phone still (a stand helps)."
+            RegistrationKind.MARKERS -> "Point the camera at the whole sheet with all 4 square codes in the picture. Zoom in until the sheet fills most of it, then hold the phone still."
+            else -> "Point the camera at the whole sheet, as straight-on as you can. Zoom in until the sheet fills most of the picture, then hold the phone still (a stand helps)."
+        }, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
         Spacer(Modifier.height(12.dp))
-        PreviewImage(st.preview, Modifier.weight(1f, fill = false))
+        PreviewImage(st.preview, Modifier.weight(1f, fill = false)) { pf -> st.autoQuad?.let { q -> FoundOutline(pf, q, st.autoAim) } }
         if (st.zoomMax > 1.01f) {
             Spacer(Modifier.height(8.dp))
             Text("Zoom %.1f×".format(st.zoom), style = MaterialTheme.typography.labelLarge)
             Slider(value = st.zoom, onValueChange = { vm.setZoom(it) }, valueRange = 1f..minOf(st.zoomMax, 8f))
         }
         Spacer(Modifier.height(12.dp))
-        Button(onClick = { vm.freezeForMarking() }, modifier = Modifier.fillMaxWidth().height(56.dp)) {
-            Icon(OdfIcons.Crosshair, null); Spacer(Modifier.width(8.dp)); Text("Mark the target")
+        if (st.autoAvailable) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(if (st.autoQuad != null) OdfIcons.Check else OdfIcons.Crosshair, null, tint = if (st.autoQuad != null) ShotColors.Good else ShotColors.Neutral)
+                Spacer(Modifier.width(8.dp))
+                Text(st.autoStatus, style = MaterialTheme.typography.titleSmall)
+            }
+            Spacer(Modifier.height(8.dp))
+            Button(onClick = { vm.confirmAuto() }, enabled = st.autoQuad != null, modifier = Modifier.fillMaxWidth().height(56.dp)) {
+                Icon(OdfIcons.Check, null); Spacer(Modifier.width(8.dp)); Text("Use this target")
+            }
+            OutlinedButton(onClick = { vm.markByHand() }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Mark by hand instead") }
+            if (reg == RegistrationKind.DOTS && st.autoQuad == null) Text(
+                "Not found? Draw 4 solid black dots (about 1 cm, a thick marker works) at the corners around the target, on white paper. Measure the distance between the dot centres and enter it when you start a session.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
+        } else {
+            Button(onClick = { vm.freezeForMarking() }, modifier = Modifier.fillMaxWidth().height(56.dp)) {
+                Icon(OdfIcons.Crosshair, null); Spacer(Modifier.width(8.dp)); Text("Mark the target")
+            }
         }
         Spacer(Modifier.height(16.dp))
+    }
+}
+
+/** The found registration points (TL, TR, BR, BL) joined into an outline, plus the bull. */
+@Composable
+private fun FoundOutline(pf: PreviewFrame, quad: List<Vec2>, aim: Vec2?) {
+    Canvas(Modifier.fillMaxSize()) {
+        val pts = quad.map { p -> val (u, v) = pf.sensorToDisplay(p); Offset((u * size.width).toFloat(), (v * size.height).toFloat()) }
+        for (i in pts.indices) drawLine(ShotColors.Good, pts[i], pts[(i + 1) % pts.size], 3.dp.toPx())
+        pts.forEach { drawCircle(ShotColors.Good, 12.dp.toPx(), it, style = Stroke(3.dp.toPx())) }
+        aim?.let { a -> val (u, v) = pf.sensorToDisplay(a); drawCircle(LaserRed, 10.dp.toPx(), Offset((u * size.width).toFloat(), (v * size.height).toFloat()), style = Stroke(2.dp.toPx())) }
     }
 }
 
@@ -252,7 +285,11 @@ private fun MarkingView(st: SessionUiState, vm: SessionController) {
             }
         }
         Spacer(Modifier.height(8.dp))
-        Text("Tip: tap right on the square code. The app snaps to its centre.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(when (st.target?.registration) {
+            RegistrationKind.MARKERS -> "Tip: tap right on the square code. The app snaps to its centre."
+            RegistrationKind.DOTS -> "Tip: tap on each dot. The app snaps to its centre."
+            else -> "Tip: tap exactly on the paper corner. Zoom in first if the corners are small."
+        }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -282,8 +319,8 @@ private fun ChecksView(st: SessionUiState, vm: SessionController) {
             Button(onClick = { vm.startLive() }, enabled = !blocked, modifier = Modifier.fillMaxWidth().height(56.dp)) {
                 Icon(OdfIcons.Play, null); Spacer(Modifier.width(8.dp)); Text(if (st.testShots.size >= 3) "Start" else "Start without test shots")
             }
-            if (blocked) Text("Fix the red items first (or re-mark the target).", style = MaterialTheme.typography.bodySmall, color = ShotColors.Bad)
-            OutlinedButton(onClick = { vm.remark() }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Re-mark the target") }
+            if (blocked) Text("Fix the red items first.", style = MaterialTheme.typography.bodySmall, color = ShotColors.Bad)
+            OutlinedButton(onClick = { vm.remark() }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text(if (st.moved) "Find the target again" else "Re-mark the target") }
             Spacer(Modifier.height(24.dp))
         }
     }
@@ -342,7 +379,7 @@ private fun LiveView(st: SessionUiState, vm: SessionController, onFinish: () -> 
                 modifier = Modifier.fillMaxWidth().clickable { vm.dismissBanner() }) {
                 Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(b, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                    if (st.moved) TextButton(onClick = { vm.remark() }) { Text("Re-mark") }
+                    if (st.moved) TextButton(onClick = { vm.remark() }) { Text("Find again") }
                 }
             }
             Spacer(Modifier.height(6.dp))

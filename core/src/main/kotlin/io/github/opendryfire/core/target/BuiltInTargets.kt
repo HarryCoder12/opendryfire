@@ -170,10 +170,52 @@ object BuiltInTargets {
         )
     }
 
-    /** Resolves built-in ids and any-sheet ids ("any-sheet-210x297"). */
-    fun resolve(id: String): TargetDefinition? = byId(id) ?: run {
-        if (!id.startsWith("$ANY_SHEET_PREFIX-")) return null
-        val dims = id.removePrefix("$ANY_SHEET_PREFIX-").split("x").mapNotNull { it.toDoubleOrNull() }
-        if (dims.size == 2) runCatching { anySheet(dims[0], dims[1]) }.getOrNull() else null
+    const val DOTS_PREFIX = "dots"
+
+    /**
+     * The user's own target with 4 drawn dots (US-39). [widthMm] × [heightMm] is the measured distance between the dot
+     * centres; [aim] (rectangle mm, origin top-left dot, y down) is the bull found between them, or the centre.
+     * Id: "dots-170x257" or "dots-170x257@85.0,120.5".
+     */
+    fun dots(widthMm: Double, heightMm: Double, aim: Vec2? = null): TargetDefinition {
+        require(widthMm in 20.0..2000.0 && heightMm in 20.0..2000.0) { "Dot spacing out of range" }
+        val a = aim?.takeIf { it.x in 0.0..widthMm && it.y in 0.0..heightMm } ?: Vec2(widthMm / 2, heightMm / 2)
+        val w = widthMm.toInt(); val h = heightMm.toInt()
+        val id = "$DOTS_PREFIX-${w}x$h" + (aim?.let { "@%.1f,%.1f".format(java.util.Locale.ROOT, a.x, a.y) } ?: "")
+        // Drawing in real mm (origin = aim, y up): the dot rectangle, the 4 dots and the aim point.
+        fun real(x: Double, y: Double) = Vec2(x - a.x, a.y - y)
+        val corners = listOf(real(0.0, 0.0), real(widthMm, 0.0), real(widthMm, heightMm), real(0.0, heightMm))
+        return TargetDefinition(
+            id = id, name = "Your target with 4 dots ($w × $h mm)",
+            description = "Any target with 4 dots drawn around it; group-only scoring.",
+            sheet = SheetSpec(widthMm, heightMm), aimPoint = a, registration = RegistrationKind.DOTS,
+            scoring = ScoringRule.GroupOnly,
+            drawing = listOf(DrawOp.Polygon(corners, fill = WHITE, stroke = GREY, strokeMm = 0.5)) +
+                corners.map { DrawOp.Circle(it, 4.0, fill = BLACK) } + listOf(
+                    DrawOp.Circle(Vec2.ZERO, minOf(widthMm, heightMm) * 0.12, stroke = GREY, strokeMm = 0.5),
+                    DrawOp.Line(Vec2(-8.0, 0.0), Vec2(8.0, 0.0), GREY, 0.5),
+                    DrawOp.Line(Vec2(0.0, -8.0), Vec2(0.0, 8.0), GREY, 0.5),
+                ),
+            artworkSizeMm = Vec2(widthMm + 12, heightMm + 12), artworkCenterMm = Vec2(widthMm / 2 - a.x, a.y - heightMm / 2),
+            defaultCaliberMm = 9.0,
+        )
     }
+
+    /** Resolves built-in ids, any-sheet ids ("any-sheet-210x297") and dot targets ("dots-170x257@85.0,120.5"). */
+    fun resolve(id: String): TargetDefinition? = byId(id) ?: runCatching {
+        when {
+            id.startsWith("$ANY_SHEET_PREFIX-") -> {
+                val dims = id.removePrefix("$ANY_SHEET_PREFIX-").split("x").mapNotNull { it.toDoubleOrNull() }
+                if (dims.size == 2) anySheet(dims[0], dims[1]) else null
+            }
+            id.startsWith("$DOTS_PREFIX-") -> {
+                val body = id.removePrefix("$DOTS_PREFIX-")
+                val dims = body.substringBefore('@').split("x").mapNotNull { it.toDoubleOrNull() }
+                val aim = body.substringAfter('@', "").takeIf { it.isNotEmpty() }?.split(",")?.mapNotNull { it.toDoubleOrNull() }
+                    ?.takeIf { it.size == 2 }?.let { Vec2(it[0], it[1]) }
+                if (dims.size == 2) dots(dims[0], dims[1], aim) else null
+            }
+            else -> null
+        }
+    }.getOrNull()
 }

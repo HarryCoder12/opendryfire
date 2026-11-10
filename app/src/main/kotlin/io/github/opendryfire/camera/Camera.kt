@@ -22,6 +22,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
 import android.util.Range
+import android.view.Surface
 import io.github.opendryfire.core.detect.ExposurePlan
 import io.github.opendryfire.core.detect.ExposureMode
 import io.github.opendryfire.core.detect.FrameMeta
@@ -170,8 +171,15 @@ class CameraController(private val repo: CameraRepository, private val clocks: A
     private var fpsWindowStart = 0L
     private var fpsCount = 0
 
+    /** Second output (debug video encoder); null when not recording or the phone refused the extra stream. */
+    @Volatile private var extra: Surface? = null
+
+    /**
+     * Opens the camera. [extraSurface] (debug recording) is added as a second output; if the phone cannot run both,
+     * the camera opens without it. Returns true when [extraSurface] is in use.
+     */
     @SuppressLint("MissingPermission") // The caller checks CAMERA before opening (SCR-20).
-    suspend fun open(cameraId: String, stream: StreamChoice, sink: FrameSink) {
+    suspend fun open(cameraId: String, stream: StreamChoice, extraSurface: Surface? = null, sink: FrameSink): Boolean {
         close() // never hold two devices (e.g. a reopen after the camera was lost)
         this.caps = repo.capabilities(cameraId)
         this.stream = stream
@@ -193,23 +201,35 @@ class CameraController(private val repo: CameraRepository, private val clocks: A
         val r = ImageReader.newInstance(stream.width, stream.height, ImageFormat.YUV_420_888, 4)
         r.setOnImageAvailableListener({ onImage(it) }, handler)
         reader = r
-        val s = suspendCancellableCoroutine { cont ->
-            val cb = object : CameraCaptureSession.StateCallback() {
-                override fun onConfigured(session: CameraCaptureSession) { if (cont.isActive) cont.resume(session) }
-                override fun onConfigureFailed(session: CameraCaptureSession) {
-                    if (cont.isActive) cont.resumeWithException(IllegalStateException("Session configuration failed"))
-                }
-            }
-            if (Build.VERSION.SDK_INT >= 28) {
-                dev.createCaptureSession(SessionConfiguration(SessionConfiguration.SESSION_REGULAR, listOf(OutputConfiguration(r.surface)), executor, cb))
-            } else {
-                @Suppress("DEPRECATION") dev.createCaptureSession(listOf(r.surface), cb, handler)
-            }
+        var withExtra = extraSurface != null
+        val s = try { createSession(dev, listOfNotNull(r.surface, extraSurface)) } catch (e: Exception) {
+            if (extraSurface == null) throw e
+            withExtra = false
+            createSession(dev, listOf(r.surface))
         }
         session = s
+        extra = if (withExtra) extraSurface else null
         _events.tryEmit(CameraEvent.Opened)
         applyRequest()
+        return withExtra
     }
+
+    private suspend fun createSession(dev: CameraDevice, surfaces: List<Surface>): CameraCaptureSession = suspendCancellableCoroutine { cont ->
+        val cb = object : CameraCaptureSession.StateCallback() {
+            override fun onConfigured(session: CameraCaptureSession) { if (cont.isActive) cont.resume(session) else session.close() }
+            override fun onConfigureFailed(session: CameraCaptureSession) {
+                if (cont.isActive) cont.resumeWithException(IllegalStateException("Session configuration failed"))
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 28) {
+            dev.createCaptureSession(SessionConfiguration(SessionConfiguration.SESSION_REGULAR, surfaces.map { OutputConfiguration(it) }, executor, cb))
+        } else {
+            @Suppress("DEPRECATION") dev.createCaptureSession(surfaces, cb, handler)
+        }
+    }
+
+    /** Camera sensor timestamp → CLOCK_BOOTTIME ns (same conversion as the frames get). */
+    fun toBootNs(sensorTs: Long): Long = if (caps?.timestampRealtime != false || bootOffsetNs == Long.MAX_VALUE) sensorTs else sensorTs + bootOffsetNs
 
     fun setMode(m: CaptureMode) { mode = m; if (m is CaptureMode.Auto) lockedFocus = null else lockedFocus = lastAe?.focusDistance; handler.post { applyRequest() } }
     fun setZoom(ratio: Float) { zoom = ratio.coerceIn(1f, caps?.zoomMax ?: 1f); handler.post { applyRequest() } }
@@ -227,6 +247,7 @@ class CameraController(private val repo: CameraRepository, private val clocks: A
         try {
             val b = dev.createCaptureRequest(CameraDevice.TEMPLATE_RECORD)
             b.addTarget(r.surface)
+            extra?.let { b.addTarget(it) }
             // Stabilisation shifts and crops the image, which would break the target registration (DEVICE_PORTING C8).
             b.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
             b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF)
@@ -326,6 +347,7 @@ class CameraController(private val repo: CameraRepository, private val clocks: A
         runCatching { session?.close() }; session = null
         runCatching { device?.close() }; device = null
         runCatching { reader?.close() }; reader = null
+        extra = null
         results.clear()
     }
 

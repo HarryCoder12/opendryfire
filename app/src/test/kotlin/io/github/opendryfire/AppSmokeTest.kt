@@ -56,6 +56,8 @@ class AppSmokeTest {
 
         rule.onNodeWithText("New session").performClick()
         waitFor("Set up the camera")
+        rule.onNodeWithText("Your target with 4 dots").performScrollTo().performClick()
+        waitFor("Across mm")
         rule.onNodeWithText("Any sheet of paper").performScrollTo().performClick()
         rule.onNodeWithText("Bill drill").performScrollTo().performClick()
         rule.onNodeWithContentDescription("Back").performClick()
@@ -81,6 +83,7 @@ class AppSmokeTest {
         waitFor("New session"); rule.onNodeWithContentDescription("Settings").performClick()
         waitFor("Battery saver")
         rule.onNodeWithText("Battery saver").performClick()
+        rule.onNodeWithText("Record video and sound of each session").performScrollTo()
         rule.waitUntil(5_000) { runBlocking { app.container.settings.settings.first().batterySaver } }
         rule.onNodeWithContentDescription("Back").performClick()
         waitFor("New session")

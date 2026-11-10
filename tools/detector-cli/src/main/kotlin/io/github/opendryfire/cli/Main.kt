@@ -19,6 +19,9 @@ import kotlin.system.exitProcess
  *   fuse <clip.odfclip> <audio.wav> [--audio-speed K] [--roi l,t,r,b]   camera shots + microphone clicks (D18);
  *        K = slow-motion factor of the audio (a 120 fps clip played at 30 fps → 4)
  *   bench                              synthetic benchmark: recall, precision, position error, ms/frame
+ *   track <clip> <x,y>×4 [--every N] [--from F]   movement monitor over a clip (drift / moved / occluded)
+ *   dots <image…>                      automatic registration: find the 4 drawn dots / markers in photos
+ *   dotsbench <dir> <truth.txt>        dot finder on photos and harder variants (light, shadows, blur, JPEG, resolution)
  */
 fun main(args: Array<String>) {
     when (args.firstOrNull()) {
@@ -28,6 +31,10 @@ fun main(args: Array<String>) {
         "fuse" -> fuse(File(args.getOrNull(1) ?: usage()), File(args.getOrNull(2) ?: usage()), opt(args, "--audio-speed")?.toDouble() ?: 1.0,
             opt(args, "--roi")?.split(",")?.map { it.trim().toInt() }?.let { IntRect(it[0], it[1], it[2], it[3]) })
         "bench" -> bench()
+        "track" -> track(File(args.getOrNull(1) ?: usage()), args.drop(2).filter { "," in it && !it.startsWith("--") }.map { p -> p.split(",").let { Vec2(it[0].toDouble(), it[1].toDouble()) } },
+            opt(args, "--every")?.toInt() ?: 30, opt(args, "--from")?.toInt() ?: 0)
+        "dots" -> dots(args.drop(1).map(::File).ifEmpty { usage() })
+        "dotsbench" -> dotsBench(File(args.getOrNull(1) ?: usage()), File(args.getOrNull(2) ?: usage()))
         else -> usage()
     }
 }
@@ -35,7 +42,7 @@ fun main(args: Array<String>) {
 private fun opt(args: Array<String>, name: String): String? = args.indexOf(name).takeIf { it >= 0 }?.let { args.getOrNull(it + 1) }
 
 private fun usage(): Nothing {
-    System.err.println("usage: detector-cli run <clip> [--any-color] [--t-abs N] [--roi l,t,r,b] | profile <clip> | fuse <clip> <wav> [--audio-speed K] [--roi l,t,r,b] | bench")
+    System.err.println("usage: detector-cli run <clip> [--any-color] [--t-abs N] [--roi l,t,r,b] | profile <clip> | fuse <clip> <wav> [--audio-speed K] [--roi l,t,r,b] | bench | dots <image…> | dotsbench <dir> <truth.txt>")
     exitProcess(2)
 }
 

@@ -18,8 +18,8 @@ data class FusionConfig(
     /** Search window before learning: audio relative to the camera onset. Recorded files showed +150…+205 ms. */
     val initialMinOffsetNs: Long = -300_000_000L,
     val initialMaxOffsetNs: Long = 450_000_000L,
-    /** After [learnAfter] matches the window shrinks to median ± max(this, 3·MAD + camera uncertainty). */
-    val learnedHalfWindowNs: Long = 40_000_000L,
+    /** After [learnAfter] matches the window shrinks to median ± max(this, 3·MAD + camera uncertainty). 40 ms missed a vid3 shot (offsets 96–139 ms). */
+    val learnedHalfWindowNs: Long = 60_000_000L,
     val learnAfter: Int = 3,
     /**
      * HeardNotSeen only if the click's peak is at least this fraction of the median matched click's peak.
@@ -28,6 +28,12 @@ data class FusionConfig(
     val missPeakFraction: Double = 0.5,
     /** Ignore clicks during our own beeps / speech and this long after (the phone speaker is louder than the gun). */
     val selfSoundGuardNs: Long = 80_000_000L,
+    /**
+     * A click is reported only after its decay has been measured (≤ 80 ms) plus audio buffering, so a shot's
+     * verdict waits this long after its window closes. Without it a late-reported click became
+     * NotHeard + HeardNotSeen for the same shot (vid3, shot at 20.15 s).
+     */
+    val clickReportDelayNs: Long = 200_000_000L,
 )
 
 /**
@@ -89,7 +95,7 @@ class ShotAudioFusion(private val config: FusionConfig = FusionConfig()) {
         while (itS.hasNext()) {
             val s = itS.next()
             val w = window(s)
-            if (w.last > nowNs) continue
+            if (w.last + config.clickReportDelayNs > nowNs) continue
             itS.remove()
             val inWindow = clicks.filter { !it.used && it.click.timeNs in w }
             // Before learning the latency is unknown: take the strongest click; afterwards the one closest in time.

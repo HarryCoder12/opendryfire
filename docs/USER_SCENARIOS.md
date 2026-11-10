@@ -170,6 +170,18 @@ During a 5-shot drill one shot goes wide. No dot is seen, but the click is heard
 The dot on black ink is 10–20× dimmer. The detector lowers its luma threshold on dark background and checks the red rise over the local background colour, so the shot still counts.
 **Handled by:** `ShotDetector` (`tAbsDark`, `bgV`), `SensitivityCalibrator` (normalises shots on black). **Tests:** `DetectorTest.detectsShotsOnBlackTargetArea`, `calibrationNormalisesShotsOnBlack`; real clip `corpus/raw/vid2` (one shot fully in the black).
 
+### US-39 Own target with 4 drawn dots, found automatically · 0.2 (T12)
+Petra has no printer. She tapes her own paper target to the wall and draws 4 black dots with a marker in a rectangle around it, then measures the distance between the dot centres (e.g. 150 × 150 mm). In New session she picks "Your target with 4 dots" and enters the two distances. On the framing screen the app finds the dots by itself within a second and draws a green outline, with a red ring on the bull. She taps "Use this target". It works in a dim room, with a side lamp, and with her own shadow across the sheet. If the dots are not found (too far, too blurry) she taps them by hand; the taps snap onto the dots.
+**Handled by:** `DotFinder` (multi-scale closing ratio, paper ring test, quad search), `AutoRegistration` (order as seen, orientation, bull), `SessionController.confirmAuto`. **Tests:** `DotFinderTest` (14 synthetic scenes + ordering/bull), `detector-cli dotsbench` on real photos (108/108 incl. shadow, dim, blur, JPEG, rotation variants).
+
+### US-40 The stand sags slowly during a session · 0.2 (T11)
+Over half an hour the phone tilts a few pixels. The app follows the shift (sub-pixel patch tracking) and keeps scoring without interrupting. The shooter's shadow passing over the registration points is ignored. Only a jump beyond the search range, or most points lost twice in a row, pauses the drill with "find the target again".
+**Handled by:** `MovementMonitor` (`Drift`, `Occluded`, `Moved`), `SessionController.followDrift`. **Tests:** `PlannerAndVisionTest.smallDriftIsFollowedWithSubPixelPrecision`, `shadowsAreNotMovement`, `bigJumpIsMovedOnSecondCheck`; `detector-cli track` on vid3 (0 false "moved").
+
+### US-41 Debug recording for a bug report · 0.2 (temporary)
+Something did not work. The user turns on Settings → Debugging → "Record video and sound of each session" and repeats the session. The video (what the camera saw, with the trigger sound) appears in the gallery under Movies/OpenDryFire; an event log goes to Download/OpenDryFire. The user sends both to the developer, who converts the video with `tools/video_to_odfclip.py --sensor-orientation` and replays it through the detector.
+**Handled by:** `DebugRecorder` (MediaCodec H.264 from a second camera output + AAC from the app's microphone, MediaStore, no storage permission). To be removed after the field tests.
+
 ---
 
 ## C. Traceability

@@ -85,12 +85,52 @@ class PlannerAndVisionTest {
         assertTrue(p.distanceTo(Vec2(98.0, 108.0)) < 1.0, "snapped $p")
     }
 
-    @Test fun movementDetected() {
-        val f0 = paperWithMarker(200, 200, 80, 90, 36)
-        val ref = MovementReference.capture(f0, listOf(Vec2(98.0, 108.0), Vec2(40.0, 40.0), Vec2(160.0, 160.0), Vec2(40.0, 160.0)))
-        val mon = MovementMonitor(ref)
-        assertEquals(MovementStatus.Stable, mon.check(f0))
-        val moved = mon.check(paperWithMarker(200, 200, 80, 90, 36, shift = 4))
-        assertIs<MovementStatus.Moved>(moved)
+    /** Paper with four drawn dots and faint texture, the whole picture shifted by (dx, dy) and optionally shadowed. */
+    private fun dotScene(dx: Double = 0.0, dy: Double = 0.0, gain: (Double, Double) -> Double = { _, _ -> 1.0 }): ArrayFrame {
+        val w = 240; val h = 200
+        val dots = listOf(Vec2(50.0, 40.0), Vec2(190.0, 45.0), Vec2(185.0, 160.0), Vec2(55.0, 155.0))
+        val y = ByteArray(w * h)
+        for (r in 0 until h) for (c in 0 until w) {
+            val x0 = c - dx; val y0 = r - dy
+            var v = 205.0 + 6 * kotlin.math.sin(x0 * 0.31) * kotlin.math.cos(y0 * 0.23)
+            for (d in dots) { val q = (x0 - d.x) * (x0 - d.x) + (y0 - d.y) * (y0 - d.y); v -= 170 * kotlin.math.exp(-q / (2 * 3.5 * 3.5)) }
+            y[r * w + c] = (v * gain(c.toDouble(), r.toDouble())).coerceIn(0.0, 255.0).toInt().toByte()
+        }
+        return ArrayFrame(w, h, y, ByteArray(((w + 1) / 2) * ((h + 1) / 2)) { 128.toByte() }, FrameMeta(0, 0, 0, 0, 0, 100, h))
+    }
+    private val dotPoints = listOf(Vec2(50.0, 40.0), Vec2(190.0, 45.0), Vec2(185.0, 160.0), Vec2(55.0, 155.0))
+
+    @Test fun smallDriftIsFollowedWithSubPixelPrecision() {
+        val mon = MovementMonitor(MovementReference.capture(dotScene(), dotPoints))
+        assertEquals(MovementStatus.Stable, mon.check(dotScene()))
+        val st = assertIs<MovementStatus.Drift>(mon.check(dotScene(3.4, -1.3)))
+        st.points.zip(dotPoints).forEach { (now, was) ->
+            assertTrue((now - was - Vec2(3.4, -1.3)).length() < 0.35, "tracked ${now - was}")
+        }
+        // Keeps following: another 4 px later is relative to the new position.
+        assertIs<MovementStatus.Drift>(mon.check(dotScene(7.4, -1.3)))
+        assertTrue((mon.current[0] - dotPoints[0] - Vec2(7.4, -1.3)).length() < 0.5)
+        assertEquals(MovementStatus.Stable, mon.check(dotScene(7.4, -1.3)))
+    }
+
+    @Test fun shadowsAreNotMovement() {
+        val mon = MovementMonitor(MovementReference.capture(dotScene(), dotPoints))
+        // Even shadow over everything (shooter between lamp and target).
+        assertEquals(MovementStatus.Stable, mon.check(dotScene(gain = { _, _ -> 0.45 })))
+        // Hard shadow edge running through the two left dots.
+        repeat(3) {
+            val st = mon.check(dotScene(gain = { x, _ -> if (x < 52) 0.45 else 1.0 }))
+            assertTrue(st == MovementStatus.Stable || st == MovementStatus.Occluded, "shadow edge gave $st")
+        }
+        // Soft shadow blob over one corner.
+        val st = mon.check(dotScene(gain = { x, y -> 1 - 0.6 * kotlin.math.exp(-((x - 185) * (x - 185) + (y - 160) * (y - 160)) / 800.0) }))
+        assertTrue(st == MovementStatus.Stable || st == MovementStatus.Occluded, "soft shadow gave $st")
+    }
+
+    @Test fun bigJumpIsMovedOnSecondCheck() {
+        val mon = MovementMonitor(MovementReference.capture(dotScene(), dotPoints))
+        val far = dotScene(30.0, 18.0)
+        assertEquals(MovementStatus.Occluded, mon.check(far))
+        assertIs<MovementStatus.Moved>(mon.check(far))
     }
 }
