@@ -77,7 +77,7 @@ data class SetupQuality(val pxPerMm: Double, val viewAngleDeg: Double, val targe
     val defaultCaliberMm: Double,
 )
 @Serializable data class SheetSpec(val widthMm: Double, val heightMm: Double)
-@Serializable data class MarkerSpec(val arucoId: Int, val centerMm: Vec2Mm, val sizeMm: Double)
+@Serializable data class MarkerSpec(val arucoId: Int, val centerMm: Vec2Mm, val sizeMm: Double)  // since 0.4 a solid dot; arucoId = order TL,TR,BR,BL
 @Serializable sealed interface Zone { val id: String; val label: String
     @Serializable data class Circle(...,val radiusMm: Double, val center: Vec2Mm) : Zone
     @Serializable data class Polygon(..., val points: List<Vec2Mm>) : Zone }

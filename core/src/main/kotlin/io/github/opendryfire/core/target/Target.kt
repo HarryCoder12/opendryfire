@@ -7,7 +7,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 /**
- * MARKERS: the 4 printed ArUco markers. SHEET_CORNERS: the corners of a plain sheet.
+ * MARKERS: the 4 solid black dots printed at fixed sheet positions (old printouts: ArUco squares there). SHEET_CORNERS: the corners of a plain sheet.
  * DOTS: 4 dots the user drew at the corners of a measured rectangle; the "sheet" is that rectangle (US-39).
  */
 enum class RegistrationKind { MARKERS, SHEET_CORNERS, DOTS }
@@ -15,7 +15,7 @@ enum class RegistrationKind { MARKERS, SHEET_CORNERS, DOTS }
 @Serializable
 data class SheetSpec(val widthMm: Double, val heightMm: Double)
 
-/** ArUco DICT_4X4_50 marker printed at a fixed sheet position (not scaled with the artwork). */
+/** A solid black registration dot of diameter [sizeMm] printed at a fixed sheet position (not scaled with the artwork). [arucoId] 0..3 is its order: TL, TR, BR, BL. */
 @Serializable
 data class MarkerSpec(val arucoId: Int, val centerMm: Vec2, val sizeMm: Double)
 

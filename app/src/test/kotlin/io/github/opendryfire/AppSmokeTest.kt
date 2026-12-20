@@ -3,6 +3,8 @@ package io.github.opendryfire
 
 import android.Manifest
 import android.app.Application
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
@@ -19,6 +21,7 @@ import io.github.opendryfire.data.SessionEntity
 import io.github.opendryfire.data.ShotEntity
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -71,7 +74,20 @@ class AppSmokeTest {
         waitFor("Targets & printing"); rule.onNodeWithText("Targets & printing").performScrollTo().performClick()
         waitFor("ISSF", substring = true)
         rule.onAllNodesWithText("ISSF", substring = true)[0].performClick()
-        waitFor("Print"); rule.onNodeWithContentDescription("Back").performClick()
+        waitFor("Print")
+        // Sharing renders the file and opens the system share sheet with a readable content:// link.
+        // (Only the image here: Robolectric has no PDF backend. TargetExporterRenderTest checks the rendering.)
+        rule.onNodeWithText("Share image").performScrollTo().performClick()
+        rule.waitUntil(30_000) { shadowOf(rule.activity).peekNextStartedActivity()?.action == Intent.ACTION_CHOOSER }
+        val send = shadowOf(rule.activity).nextStartedActivity.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)!!
+        assertEquals("image/png", send.type)
+        val uri = send.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)!!
+        assertEquals("content", uri.scheme)
+        val name = uri.lastPathSegment!!
+        assertTrue(name, name.startsWith("opendryfire-issf-10m-air-pistol-"))
+        assertTrue(File(File(app.cacheDir, "exports"), name).length() > 1000)
+        waitFor("Share image")
+        rule.onNodeWithContentDescription("Back").performClick()
         rule.onNodeWithContentDescription("Back").performClick()
 
         waitFor("Diagnostics"); rule.onNodeWithText("Diagnostics").performScrollTo().performClick()

@@ -61,6 +61,21 @@ import io.github.opendryfire.core.target.BuiltInTargets
 import io.github.opendryfire.core.target.TargetDefinition
 import io.github.opendryfire.data.AppSettings
 import io.github.opendryfire.data.SessionStatus
+import android.content.ClipData
+import android.content.Context
+import android.content.Intent
+import android.content.ActivityNotFoundException
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.core.content.FileProvider
+import io.github.opendryfire.render.TargetExporter
+import io.github.opendryfire.render.TargetRenderer
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import io.github.opendryfire.render.TargetPrinter
 import io.github.opendryfire.session.SavedSetup
 import io.github.opendryfire.session.SessionConfig
@@ -159,7 +174,7 @@ fun HomeScreen(
         ActionCard("New session", "Choose target, drill and distance", OdfIcons.Crosshair, onClick = onNew)
         ActionCard("Drills", "Timed strings, par times, Bill drill…", OdfIcons.Stopwatch, accent = ShotColors.Good, onClick = onDrills)
         ActionCard("History", "Past sessions, groups and scores", OdfIcons.History, accent = MaterialTheme.colorScheme.secondary, onClick = onHistory)
-        ActionCard("Targets & printing", "Print targets with registration markers", OdfIcons.Print, accent = ShotColors.Latest, onClick = onTargets)
+        ActionCard("Targets & printing", "Print or share targets with corner dots", OdfIcons.Print, accent = ShotColors.Latest, onClick = onTargets)
         ActionCard("Laser profiler", settings.laserProfile?.let { "Measured: ${it.color.name.lowercase()} · ${it.pulseMeanNs / 1_000_000} ms pulse" } ?: "Measure your laser once for best detection",
             OdfIcons.Laser, accent = LaserRed, onClick = onProfiler)
         ActionCard("Diagnostics", "Camera, microphone and detection details", OdfIcons.Pulse, accent = ShotColors.Neutral, onClick = onDiagnostics)
@@ -273,6 +288,9 @@ fun TargetsScreen(onBack: () -> Unit) = Screen {
     val context = LocalContext.current
     var selected by remember { mutableStateOf<TargetDefinition?>(null) }
     var scale by remember { mutableDoubleStateOf(1.0) }
+    var sharing by remember { mutableStateOf(false) }
+    var shareError by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
     TopBar(selected?.name ?: "Targets & printing", onBack = { if (selected != null) selected = null else onBack() })
     val t = selected
     if (t == null) {
@@ -293,7 +311,14 @@ fun TargetsScreen(onBack: () -> Unit) = Screen {
         }
     } else {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
-            Surface(Modifier.fillMaxWidth().aspectRatio(0.85f), shape = RoundedCornerShape(16.dp), color = Color.White) { TargetView(t, emptyList(), 0.0, Modifier.fillMaxSize().padding(8.dp)) }
+            // The whole sheet as it prints: artwork at the chosen scale and the 4 corner dots the app registers on.
+            Surface(Modifier.fillMaxWidth(0.8f).align(Alignment.CenterHorizontally).aspectRatio((t.sheet.widthMm / t.sheet.heightMm).toFloat()),
+                shape = RoundedCornerShape(6.dp), color = Color.White, shadowElevation = 2.dp) {
+                Canvas(Modifier.fillMaxSize().semantics { contentDescription = "Printed sheet of ${t.name} with 4 corner dots" }) {
+                    val perMm = minOf(size.width / t.sheet.widthMm, size.height / t.sheet.heightMm).toFloat()
+                    drawIntoCanvas { TargetRenderer.drawSheet(it.nativeCanvas, t, scale, perMm, 0f, 0f) }
+                }
+            }
             Spacer(Modifier.height(12.dp))
             Text(t.description, color = MaterialTheme.colorScheme.onSurfaceVariant)
             t.nominalDistanceM?.let { Text("Real size is meant for %.0f m.".format(it), style = MaterialTheme.typography.bodySmall) }
@@ -302,12 +327,49 @@ fun TargetsScreen(onBack: () -> Unit) = Screen {
             Slider(value = scale.toFloat(), onValueChange = { scale = (Math.round(it * 20) / 20.0).coerceIn(0.1, t.maxPrintScale()) }, valueRange = 0.1f..t.maxPrintScale().toFloat())
             Spacer(Modifier.height(8.dp))
             Button(onClick = { TargetPrinter.print(context, t, scale) }, modifier = Modifier.fillMaxWidth().height(56.dp)) { Icon(OdfIcons.Print, null); Spacer(Modifier.width(8.dp)); Text("Print") }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { shareTarget(context, scope, t, scale, pdf = true) { b, e -> sharing = b; shareError = e } }, enabled = !sharing,
+                    modifier = Modifier.weight(1f).height(52.dp)) { Text("Share PDF") }
+                OutlinedButton(onClick = { shareTarget(context, scope, t, scale, pdf = false) { b, e -> sharing = b; shareError = e } }, enabled = !sharing,
+                    modifier = Modifier.weight(1f).height(52.dp)) { Text(if (sharing) "Preparing…" else "Share image") }
+            }
+            shareError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp)) }
+            Text("Send the target to a computer (Signal, email…) and print it there at 100 % / actual size. The PDF is an exact-size A4 page; the image is the same page at 300 dpi.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
             Spacer(Modifier.height(12.dp))
             Row(verticalAlignment = Alignment.Top) {
                 Icon(OdfIcons.Ruler, null, tint = ShotColors.Latest); Spacer(Modifier.width(8.dp))
-                Text("Print at 100 % (\"actual size\", no fit-to-page). Then measure the 100 mm bar: if it isn't 100 mm, scoring still works (the markers scale too), only distances in mm are off.",
+                Text("Print at 100 % (\"actual size\", no fit-to-page). Then measure the 100 mm bar: if it isn't 100 mm, scoring still works (the dots scale too), only distances in mm are off.",
                     style = MaterialTheme.typography.bodySmall)
             }
+        }
+    }
+}
+
+/** Renders the target as PDF or PNG off the main thread and opens the share sheet (FileProvider, cache/exports only). */
+private fun shareTarget(context: Context, scope: CoroutineScope, t: TargetDefinition, scale: Double, pdf: Boolean, status: (busy: Boolean, error: String?) -> Unit) {
+    status(true, null)
+    scope.launch {
+        var error: String? = null
+        try {
+            val file = withContext(Dispatchers.Default) {
+                runCatching { if (pdf) TargetExporter.pdf(context, t, scale) else TargetExporter.png(context, t, scale) }.getOrNull()
+            }
+            if (file == null) {
+                error = "Couldn't create the file. Try the other format, or Print."
+                return@launch
+            }
+            val uri = FileProvider.getUriForFile(context, context.packageName + ".exports", file)
+            val mime = if (pdf) "application/pdf" else "image/png"
+            val send = Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri)
+                .putExtra(Intent.EXTRA_TITLE, file.name).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            send.clipData = ClipData.newRawUri(file.name, uri) // lets the share sheet show a preview
+            context.startActivity(Intent.createChooser(send, "Share ${t.name}"))
+        } catch (e: ActivityNotFoundException) {
+            error = "No app on this phone can receive the file."
+        } finally {
+            status(false, error)
         }
     }
 }
@@ -336,7 +398,7 @@ fun DrillsScreen(onBack: () -> Unit, onPick: (DrillDefinition) -> Unit) = Screen
 fun HelpScreen(onBack: () -> Unit, onSafety: () -> Unit) = Screen {
     TopBar("Help", onBack)
     val articles = listOf(
-        "Getting started" to "1) Print a target (Targets & printing) at 100 %. 2) Tape it at eye level on a safe backstop. 3) Put the phone on a stand 1–3 m from the target, or next to you. 4) New session → frame the target → the app finds the 4 square markers, you confirm → fire 3 test shots (one on the black) → Start.",
+        "Getting started" to "1) Print a target (Targets & printing) at 100 %. 2) Tape it at eye level on a safe backstop. 3) Put the phone on a stand 1–3 m from the target, or next to you. 4) New session → frame the target → the app finds the 4 black corner dots, you confirm → fire 3 test shots (one on the black) → Start.",
         "Your own target (4 dots)" to "Use any paper target: draw 4 solid black dots (about 1 cm, a thick marker works) in a rectangle around it, on white paper, and measure the distance between the dot centres. Choose \"Your target with 4 dots\" and enter the two distances. The app finds the dots and the bull by itself; you only confirm the green outline. Scoring is group size only.",
         "Shots are not detected" to "Check the laser battery and that the dot is inside the sheet. Dim very bright light (sun on the paper). Zoom in so the sheet fills the picture. Run the laser profiler once. On black areas the dot is much dimmer — the test shots calibrate for it.",
         "Phantom shots" to "Lamps that blink (router LEDs, TVs) are masked after a few repeats. Your own shadow on the target is fine — it changes slowly and has no colour, while a shot is a short red flash. A strong light switching on is ignored automatically. A hand, sleeve or body moving in front of the target is ignored too: a laser dot lights up on a still background. For the fewest false shots, turn on click confirmation in Settings: then only shots with a trigger click count.",

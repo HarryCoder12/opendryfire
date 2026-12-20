@@ -21,7 +21,8 @@ p = argparse.ArgumentParser()
 p.add_argument("input"); p.add_argument("output")
 p.add_argument("--fps", type=float, default=None, help="capture fps (slow-motion files often report playback fps)")
 p.add_argument("--speed", type=float, default=None, help="slow-motion factor: file time / real time")
-p.add_argument("--roi", default=None); p.add_argument("--max-width", type=int, default=960)
+p.add_argument("--roi", default=None, help="x,y,w,h in the frame after --max-width scaling")
+p.add_argument("--max-width", type=int, default=960)
 p.add_argument("--sensor-orientation", action="store_true", help="do not apply the video rotation flag")
 a = p.parse_args()
 cap = cv2.VideoCapture(a.input)
@@ -38,6 +39,11 @@ def prep(f):
     return cv2.cvtColor(f, cv2.COLOR_BGR2YCrCb)
 ycc = prep(frame); H, W = ycc.shape[:2]
 x, y, w, h = map(int, a.roi.split(",")) if a.roi else (0, 0, W - W % 2, H - H % 2)
+# The ROI is in the scaled frame (after --max-width). One that does not fit would write frames shorter than the
+# header says, and every reader would see garbage.
+if x < 0 or y < 0 or w <= 0 or h <= 0 or x + w > W or y + h > H:
+    sys.exit(f"--roi {x},{y},{w},{h} does not fit the {W}x{H} frame (after --max-width {a.max_width}); "
+             f"use coordinates of the scaled frame or a larger --max-width")
 hdr = json.dumps({"version": 1, "device": "video-import", "roi": {"left": x, "top": y, "right": x + w, "bottom": y + h},
                   "fps": int(round(fps)), "notes": f"imported from {a.input}"}).encode()
 frame_ns = int(1e9 / fps)

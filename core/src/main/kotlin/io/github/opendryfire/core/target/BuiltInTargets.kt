@@ -13,16 +13,12 @@ import io.github.opendryfire.core.common.Vec2
 object BuiltInTargets {
     const val SHEET_W = 210.0
     const val SHEET_H = 279.0
-    const val MARKER_SIZE = 12.0
+    /**
+     * Diameter of the 4 solid black corner dots the app registers on (T3, T12). Their centres are where the ArUco
+     * squares of 0.1/0.2 printouts were, so old printouts still register.
+     */
+    const val MARKER_SIZE = 14.0
     const val MARKER_INSET = 14.0
-
-    /** ArUco DICT_4X4_50 inner 4x4 bits (1 = white), ids 0..3, generated with OpenCV. */
-    val ARUCO_BITS: Map<Int, List<String>> = mapOf(
-        0 to listOf("1011", "0101", "0011", "0010"),
-        1 to listOf("0000", "1111", "1001", "1010"),
-        2 to listOf("0011", "0011", "0010", "1101"),
-        3 to listOf("1001", "1001", "0100", "0110"),
-    )
 
     private const val BLACK = 0xFF000000L
     private const val WHITE = 0xFFFFFFFFL

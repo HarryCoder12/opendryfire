@@ -17,6 +17,8 @@ import io.github.opendryfire.camera.CaptureMode
 import io.github.opendryfire.core.audio.AudioVerdict
 import io.github.opendryfire.core.audio.ShotAudioFusion
 import io.github.opendryfire.core.clip.ClipHeader
+import io.github.opendryfire.core.detect.FrameSpeed
+import io.github.opendryfire.core.detect.SlowCameraGuard
 import io.github.opendryfire.core.clip.OdfClipWriter
 import io.github.opendryfire.core.common.IntRect
 import io.github.opendryfire.core.common.SeededRandom
@@ -277,6 +279,12 @@ class SessionController(private val c: AppContainer, private val config: Session
     /** TEMPORARY debug recording (Settings → Debugging); see DebugRecorder. */
     @Volatile private var recorder: DebugRecorder? = null
 
+    /** Camera thread: the last speed measurement already passed on. */
+    private var seenSpeed: FrameSpeed? = null
+    private val slowGuard = SlowCameraGuard()
+    private var speedCount = 0
+    private val debugBuild = c.appContext.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
+
     private class AutoFound(val frame: ArrayFrame, val points: List<Vec2>, val search: DotSearch)
 
     init {
@@ -350,7 +358,7 @@ class SessionController(private val c: AppContainer, private val config: Session
         return dx.size == 2 && dy.size == 2 && dx[0] == dy[1] && dx[1] == dy[0]
     }
 
-    private fun searchText() = if (target.registration == RegistrationKind.MARKERS) "Looking for the 4 square codes…" else "Looking for the 4 dots…"
+    private fun searchText() = if (target.registration == RegistrationKind.MARKERS) "Looking for the 4 corner dots…" else "Looking for the 4 dots…"
 
     /** Opens the camera, with the debug video encoder as a second output when debug recording is on. */
     private suspend fun openCamera(id: String, s: StreamChoice) {
@@ -436,6 +444,7 @@ class SessionController(private val c: AppContainer, private val config: Session
         }
         val d = detector ?: return
         if (p != Phase.CHECKS && p != Phase.LIVE) return
+        camera.speed?.let { sp -> if (sp !== seenSpeed) { seenSpeed = sp; scope.launch { onSpeed(sp) } } }
         val events = d.process(f)
         val sensEvents = if (p == Phase.CHECKS) sensitive?.process(f) else null
         val mv = if (frameCounter % 30 == 0L) movement?.check(f)?.also { lastMovement = it } else null
@@ -496,7 +505,7 @@ class SessionController(private val c: AppContainer, private val config: Session
     private fun hintFor(i: Int): String {
         val names = listOf("top-left", "top-right", "bottom-right", "bottom-left")
         return when (target.registration) {
-            RegistrationKind.MARKERS -> "Tap the ${names[i]} marker (square code) on the sheet"
+            RegistrationKind.MARKERS -> "Tap the ${names[i]} corner dot on the sheet"
             RegistrationKind.DOTS -> "Tap the ${names[i]} dot"
             RegistrationKind.SHEET_CORNERS -> "Tap the ${names[i]} corner of the sheet"
         }
@@ -510,7 +519,7 @@ class SessionController(private val c: AppContainer, private val config: Session
         else -> p
     }
 
-    /** Background thread: order the found points; printed markers are refined onto the code centre. */
+    /** Background thread: order the found points; printed dots (and old square codes) are refined onto their centre. */
     private fun refineAuto(frame: ArrayFrame, pts: List<Vec2>, radii: List<Double>): List<Vec2> {
         val refined = if (target.registration == RegistrationKind.MARKERS) pts.mapIndexed { i, p ->
             MarkerSnapper.snapMarker(frame, p, (radii[i] * 2).toInt().coerceIn(8, 60)) ?: p
@@ -532,7 +541,7 @@ class SessionController(private val c: AppContainer, private val config: Session
         val aimPx = if (target.registration == RegistrationKind.DOTS) dotsTarget(frame, points)?.let { (t, h) ->
             if (t.aimPoint == Vec2(t.sheet.widthMm / 2, t.sheet.heightMm / 2)) null else h.inverse().map(t.aimPoint)
         } else null
-        val what = if (target.registration == RegistrationKind.MARKERS) "the 4 square codes" else "the 4 dots"
+        val what = if (target.registration == RegistrationKind.MARKERS) "the 4 corner dots" else "the 4 dots"
         set { it.copy(autoQuad = points, autoAim = aimPx, autoStatus = if (steady) "Found $what. Check the outline, then confirm." else "Found $what — hold still…") }
     }
 
@@ -675,6 +684,22 @@ class SessionController(private val c: AppContainer, private val config: Session
         sensitive = ShotDetector(cfg.sensitive(), r)
     }
 
+    /** About once a second (D2): at 1 picture per second nearly every shot is missed (vid6), so say it loudly. */
+    private fun onSpeed(sp: FrameSpeed) {
+        val p = plan ?: return
+        val changed = slowGuard.update(sp.usedFps, p.fps)
+        set { it.copy(fps = sp.usedFps) }
+        if (changed || slowGuard.slow || speedCount++ % 10 == 0) dbg("speed ${speedText(sp)}")
+        if (changed && slowGuard.slow) set {
+            it.copy(banner = "Camera too slow: %.0f of ${p.fps} pictures per second. Shots will be missed.".format(sp.usedFps) +
+                if (debugBuild) " This is the slow debug app — install the release APK." else "")
+        }
+        if (phase == Phase.CHECKS) refreshChecks()
+    }
+
+    private fun speedText(sp: FrameSpeed) = "used=%.1ffps camera=%.1ffps work=%.1fms build=${if (debugBuild) "debug" else "release"}"
+        .format(java.util.Locale.ROOT, sp.usedFps, sp.cameraFps, sp.busyMs)
+
     private fun refreshChecks() {
         val q = _state.value.quality
         val p = plan
@@ -690,9 +715,12 @@ class SessionController(private val c: AppContainer, private val config: Session
                 "%.0f°".format(q.viewAngleDeg) + if (q.viewAngleDeg >= 35) " — put the phone more in front of the target" else "")
         }
         if (p != null) {
-            val fps = camera.measuredFps
-            rows += CheckRow("Camera speed", if (p.fps >= 60) CheckState.OK else CheckState.WARN,
-                "${p.fps} fps (measured %.0f) — timing ±%d ms".format(fps, p.frameNs / 2_000_000) + if (p.mode.name != "MANUAL") " · auto exposure (no manual sensor)" else "")
+            val sp = camera.speed
+            val tooSlow = sp != null && sp.usedFps < SlowCameraGuard.SLOW_FRACTION * p.fps
+            rows += CheckRow("Camera speed", if (p.fps >= 60 && !tooSlow) CheckState.OK else CheckState.WARN,
+                (if (sp == null) "${p.fps} fps" else "%.0f of ${p.fps} fps, %.0f ms work per picture".format(sp.usedFps, sp.busyMs)) +
+                (if (tooSlow) " — too slow, shots will be missed" + (if (sp.phoneTooSlow) " (the phone can't keep up)" else " (the camera delivers too few)") +
+                    (if (debugBuild) " · debug app, install the release APK" else "") else " — timing ±%d ms".format(p.frameNs / 2_000_000)) + if (p.mode.name != "MANUAL") " · auto exposure (no manual sensor)" else "")
             val verdict = planner.verdict(p, settings.laserProfile)
             rows += when (verdict) {
                 CompatibilityVerdict.Ok -> CheckRow("Laser compatibility", CheckState.OK, "Pulse longer than the shortest detectable (${p.minDetectablePulseNs / 1_000_000} ms)")
@@ -1030,7 +1058,7 @@ class SessionController(private val c: AppContainer, private val config: Session
         val header = ClipHeader(
             device = "${Build.MANUFACTURER} ${Build.MODEL}", roi = r, fps = p?.fps ?: 30,
             planJson = p?.let { json.encodeToString(ExposurePlan.serializer(), it) } ?: "",
-            homography = imageToSheet?.h?.toList(), notes = "target=${target.id}",
+            homography = imageToSheet?.h?.toList(), notes = "target=${target.id}" + (camera.speed?.let { " " + speedText(it) } ?: ""),
         )
         clipUntilNs = c.clocks.bootNow() + seconds * 1_000_000_000L
         clipWriter = OdfClipWriter(file.outputStream(), header)

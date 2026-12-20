@@ -33,20 +33,21 @@ export JAVA_HOME=~/odf-toolchain/jdk ANDROID_HOME=~/odf-toolchain/android-sdk   
 | `detect/Profiles.kt` | `DetectorConfig` (all thresholds; defaults tuned on real Pixel 8a footage), `LaserProfile`, `Calibration`, `DetectorConfig.from(profile, plan, calibration)`, `.sensitive()` |
 | `detect/Profiler.kt` | `PulseProfiler` (red and green colour-gated detectors; picks the colour that sees more pulses) and `SensitivityCalibrator` (3 test shots → `Calibration`; shots on black are normalised by background) |
 | `detect/ExposurePlanner.kt` | Stream/fps choice, manual exposure/ISO plan, mains-flicker handling, `verdict()` (laser compatibility) |
-| `detect/Vision.kt` | `MarkerSnapper` (tap → snap onto an ArUco marker or sheet corner), `MovementMonitor`/`MovementReference`: NCC patch tracking, returns `Stable` / `Drift(points)` (followed, sub-pixel) / `Occluded` (shadow, hand) / `Moved` (only at the search edge or most points lost twice) |
+| `detect/Vision.kt` | `MarkerSnapper` (tap → snap onto a printed corner dot, an old ArUco square or a sheet corner), `MovementMonitor`/`MovementReference`: NCC patch tracking, returns `Stable` / `Drift(points)` (followed, sub-pixel) / `Occluded` (shadow, hand) / `Moved` (only at the search edge or most points lost twice) |
 | `detect/DotFinder.kt` | Automatic registration (T12): dark compact blobs via a multi-scale closing ratio `1 − luma/closing` (shadow-invariant), noise-relative thresholds, paper-ring test, then the best convex quad. Real-photo bench: `detector-cli dotsbench corpus/raw/photos2/target2 corpus/raw/photos2/truth.txt` (expect 108/108) |
 | `detect/AutoRegistration.kt` | Orders found points TL,TR,BR,BL as the user sees them, turns the dot spacing to match the picture, finds the bull between the dots |
+| `detect/FrameSpeed.kt` | `FrameSpeedMeter` (pictures analysed vs taken, work per picture) and `SlowCameraGuard` (warn below 70 % of the planned fps for 3 s; D2) |
 | `detect/Frames.kt` | `FrameView` interface (luma rows + V rows), `FrameMeta`, `ArrayFrame` |
 | `audio/ClickDetector.kt` | Trigger-click detector (D18): 2.5 kHz high-pass, 1 ms RMS blocks, log noise floor; onset SNR ≥ 6 and a 3× rise; decay ≤ 80 ms; high-band share ≥ 0.35 |
 | `audio/ShotAudioFusion.kt` | Matches clicks to camera shots. It learns the audio↔camera offset (median ± MAD) and emits `AudioVerdict` (Heard / NotHeard / HeardNotSeen). It ignores the app's own beeps (`onSelfSound`). Every shot gets a verdict in onset order (`NotHeard.expected` says whether clicks are reliable yet), so the session can hold shots for D18b. |
 | `geometry/Geometry.kt` | `Homography` (DLT), `SetupQuality` (px/mm, view angle), `GroupStats` |
-| `target/` | `TargetDefinition` (drawing ops, zones, markers, sheet), `BuiltInTargets` (incl. ArUco bits), `Scoring.kt` (`Scorers.forTarget`), `TargetPlacement` (sheet mm ↔ real mm at print scale), `TargetJson` |
+| `target/` | `TargetDefinition` (drawing ops, zones, markers, sheet), `BuiltInTargets` (printed targets carry 4 solid 14 mm corner dots at fixed sheet positions; `RegistrationKind.MARKERS`), `Scoring.kt` (`Scorers.forTarget`), `TargetPlacement` (sheet mm ↔ real mm at print scale), `TargetJson` |
 | `drill/` | `DrillDefinition`/`BuiltInDrills`. `DrillReducer` is a pure state machine `(state, event) → (state, effects)`: beeps, ticks, string results, false starts, par. |
 | `clip/OdfClip.kt` | `.odfclip` reader/writer (header JSON + zlib luma/V ROI frames) |
 | `sim/` | `SyntheticScene` (paper, black discs, shadows, pulses, noise) and `SyntheticAudio` (clicks, speech, beeps, thumps). Tests and `bench` use them. |
 | `common/Common.kt` | `Vec2`, `IntRect`, `SeededRandom`, small math |
 
-Tests are in `core/src/test/.../` (`DetectorTest`, `AudioTest`, `GeometryTest`, `TargetTest`, `DrillReducerTest`, `PlannerAndVisionTest`).
+Tests are in `core/src/test/.../` (`DetectorTest`, `AudioTest`, `GeometryTest`, `TargetTest`, `DrillReducerTest`, `PlannerAndVisionTest`, `DotFinderTest`, `PrintedTargetTest`: the real built-in sheets rasterised and found).
 
 ## `app/src/main/kotlin/io/github/opendryfire/`
 
@@ -60,7 +61,7 @@ Tests are in `core/src/test/.../` (`DetectorTest`, `AudioTest`, `GeometryTest`, 
 | `session/SessionController.kt` | **The live session ViewModel.** FRAMING runs `DotFinder` about once a second on a background core (`autoBusy`) and offers "Use this target"; movement is checked on the camera thread in CHECKS and LIVE, `Drift` updates the homography (`followDrift`). Phases: STARTING → FRAMING → MARKING → CHECKS → LIVE → FINISHED/ERROR. Threads: `onFrame` runs on the camera thread (detection, preview, movement, clip). Every state change runs on the single `odf-session` thread (`scope`). The UI only reads `state`. It handles DB writes, drill dispatch, mic fusion, quick start and lifecycle (camera and mic released in the background). D18b ("Count only shots with a click"): `onShot` parks shots in `held` until the fusion verdict, then `acceptShot` or drop; the drill reducer gets `settleMs = 800` so string ends wait for them. |
 | `data/Db.kt` | Room entities (Session, StringRun, Shot, Setup), DAOs, `SessionRepository` |
 | `data/Settings.kt` | `AppSettings` and `SettingsRepository` (DataStore). **To add a setting:** add a field + key + read/write here, then a row in `SettingsScreens.kt`. |
-| `render/TargetRenderer.kt` | Draws targets and ArUco markers with android.graphics (screen and PDF). `TargetPrinter` handles the system print dialog. |
+| `render/TargetRenderer.kt` | Draws targets and their corner dots with android.graphics (screen, print, export). `TargetPrinter` handles the system print dialog; `TargetExporter` writes an A4 PDF or 300 dpi PNG (with a pHYs chunk) into `cache/exports/` for the share sheet. Robolectric has no PDF backend, so JVM tests cover the PNG only. |
 | `ui/theme/` | `OdfIcons` (custom stroke icons; no material-icons-extended, to keep the APK small), `Theme.kt` (colours, Okabe–Ito shot colours) |
 | `ui/components/Components.kt` | `TargetView` (rendered target with hits), `StatTile`, `ActionCard`, `TopBar`, `ChecklistRowView` |
 | `ui/screens/` | `HomeScreens.kt` (onboarding/safety, home, new session, history, targets, drills, help), `SessionScreen.kt` (framing, marking, checks, live, range layout), `SummaryScreen.kt` (stats, shot editor, CSV export), `SettingsScreens.kt` (settings + diagnostics), `ProfilerScreen.kt` |

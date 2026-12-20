@@ -13,6 +13,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.launch
+import java.io.File
 
 /** Hardware buttons the live session listens to (volume keys = start / stop; U5). */
 enum class HardwareKey { VOLUME_UP, VOLUME_DOWN }
@@ -41,6 +43,11 @@ class OdfApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        // Shared files (CSV, target sheets, debug clips) live only until the receiving app has read them (IMPLEMENTATION_PLAN §11.2).
+        container.appScope.launch {
+            val old = System.currentTimeMillis() - 24 * 3600_000L
+            File(cacheDir, "exports").listFiles()?.filter { it.isFile && it.lastModified() < old }?.forEach { it.delete() }
+        }
     }
 }
 

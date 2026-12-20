@@ -24,6 +24,8 @@ import android.os.SystemClock
 import android.util.Range
 import android.view.Surface
 import io.github.opendryfire.core.detect.ExposurePlan
+import io.github.opendryfire.core.detect.FrameSpeed
+import io.github.opendryfire.core.detect.FrameSpeedMeter
 import io.github.opendryfire.core.detect.ExposureMode
 import io.github.opendryfire.core.detect.FrameMeta
 import io.github.opendryfire.core.detect.FrameView
@@ -143,7 +145,7 @@ data class AeSnapshot(val exposureNs: Long, val iso: Int, val frameDurationNs: L
 class CameraController(private val repo: CameraRepository, private val clocks: AndroidClocks) {
     fun interface FrameSink { fun onFrame(frame: FrameView) }
 
-    private val thread = HandlerThread("odf-camera").apply { start() }
+    private val thread = HandlerThread("odf-camera", android.os.Process.THREAD_PRIORITY_DISPLAY).apply { start() }
     private val handler = Handler(thread.looper)
     private val executor = Executor { handler.post(it) }
     // Written by open()/close() on the caller's thread, read on the camera thread.
@@ -166,10 +168,11 @@ class CameraController(private val repo: CameraRepository, private val clocks: A
     val events: SharedFlow<CameraEvent> get() = _events
 
     /** Measured frames per second (diagnostics, thermal check). */
-    @Volatile var measuredFps: Double = 0.0
+    val measuredFps: Double get() = speed?.usedFps ?: 0.0
+    /** Latest speed measurement, replaced about once a second; null until the first one. */
+    @Volatile var speed: FrameSpeed? = null
         private set
-    private var fpsWindowStart = 0L
-    private var fpsCount = 0
+    @Volatile private var meter = FrameSpeedMeter()
 
     /** Second output (debug video encoder); null when not recording or the phone refused the extra stream. */
     @Volatile private var extra: Surface? = null
@@ -184,6 +187,7 @@ class CameraController(private val repo: CameraRepository, private val clocks: A
         this.caps = repo.capabilities(cameraId)
         this.stream = stream
         this.sink = sink
+        speed = null; meter = FrameSpeedMeter()
         val dev = suspendCancellableCoroutine { cont ->
             repo.cameraManager.openCamera(cameraId, object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) { if (cont.isActive) cont.resume(camera) else camera.close() }
@@ -265,12 +269,14 @@ class CameraController(private val repo: CameraRepository, private val clocks: A
                     b.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
                     b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
                     b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
-                    b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(st.fps, st.fps).takeIf { st.fps in c.aeFpsRanges.filter { it.first == it.last }.map { it.first } }
-                        ?: c.aeFpsRanges.filter { st.fps in it }.minByOrNull { it.last - it.first }?.let { Range(it.first, it.last) } ?: Range(15, 30))
+                    b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange(c, st.fps) ?: Range(15, 30))
                 }
                 is CaptureMode.Detection -> {
                     val p = m.plan
                     b.set(CaptureRequest.CONTROL_AWB_LOCK, true)
+                    // Also with manual exposure: without it the Pixel 8a delivered 30 fps although 60 was asked for
+                    // through SENSOR_FRAME_DURATION (vid6, DEVICE_PORTING C1).
+                    fpsRange(c, p.fps)?.let { b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
                     val focus = lockedFocus
                     if (focus != null && c.minFocusDistance > 0f) {
                         b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
@@ -286,7 +292,6 @@ class CameraController(private val repo: CameraRepository, private val clocks: A
                     } else {
                         b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
                         b.set(CaptureRequest.CONTROL_AE_LOCK, true)
-                        b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(p.fps, p.fps))
                     }
                 }
             }
@@ -294,6 +299,7 @@ class CameraController(private val repo: CameraRepository, private val clocks: A
                 override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
                     val ts = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: return
                     results[ts] = result
+                    meter.onCapture(result.frameNumber, ts)
                     if (results.size > 16) results.keys.sorted().take(results.size - 16).forEach { results.remove(it) }
                     lastAe = AeSnapshot(
                         result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L,
@@ -307,6 +313,10 @@ class CameraController(private val repo: CameraRepository, private val clocks: A
             _events.tryEmit(CameraEvent.Lost(e.message ?: "capture failed"))
         }
     }
+
+    /** The narrowest range the phone offers for [fps] (a fixed one when it exists), or null. */
+    private fun fpsRange(c: CameraCapabilitiesInfo, fps: Int): Range<Int>? =
+        c.aeFpsRanges.filter { fps in it }.minByOrNull { it.last - it.first }?.let { Range(it.first, it.last) }
 
     private fun onImage(r: ImageReader) {
         val img = try { r.acquireLatestImage() } catch (_: IllegalStateException) { null } ?: return
@@ -329,12 +339,9 @@ class CameraController(private val repo: CameraRepository, private val clocks: A
                 rollingShutterSkewNs = skew, iso = res?.get(CaptureResult.SENSOR_SENSITIVITY) ?: ae?.iso ?: 100,
                 sensorRows = img.height,
             )
-            fpsCount++
-            if (fpsWindowStart == 0L) fpsWindowStart = now
-            if (now - fpsWindowStart >= 1_000_000_000L) {
-                measuredFps = fpsCount * 1e9 / (now - fpsWindowStart); fpsCount = 0; fpsWindowStart = now
-            }
             sink?.onFrame(ImageFrameView(img, meta))
+            val end = clocks.bootNow()
+            meter.onFrame(end, end - now)?.let { speed = it }
         } catch (_: Exception) {
             // A single bad frame must not kill the camera thread.
         } finally {
@@ -366,6 +373,7 @@ class ImageFrameView(private val img: Image, override val meta: FrameMeta) : Fra
     private val yPix = yPlane.pixelStride
     private val vRow = vPlane.rowStride
     private val vPix = vPlane.pixelStride
+    private var vRowBuf = ByteArray(0)
 
     override fun copyLumaRow(y: Int, x0: Int, len: Int, dst: ByteArray, dstOff: Int) {
         val base = y * yRow + x0 * yPix
@@ -377,9 +385,13 @@ class ImageFrameView(private val img: Image, override val meta: FrameMeta) : Fra
     override fun copyChromaVRow(yHalf: Int, x0Half: Int, lenHalf: Int, dst: ByteArray, dstOff: Int) {
         val base = yHalf * vRow + x0Half * vPix
         val limit = vBuf.limit()
+        // One bulk read per row: single reads from a camera buffer are slow. The last row may end early.
+        val n = minOf((lenHalf - 1) * vPix + 1, limit - base).coerceAtLeast(0)
+        if (vRowBuf.size < n) vRowBuf = ByteArray(n)
+        vBuf.position(minOf(base, limit)); vBuf.get(vRowBuf, 0, n)
         for (i in 0 until lenHalf) {
-            val idx = base + i * vPix
-            dst[dstOff + i] = if (idx < limit) vBuf.get(idx) else 128.toByte()
+            val idx = i * vPix
+            dst[dstOff + i] = if (idx < n) vRowBuf[idx] else 128.toByte()
         }
     }
 }

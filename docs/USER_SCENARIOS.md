@@ -186,6 +186,10 @@ Something did not work. The user turns on Settings → Debugging → "Record vid
 Jana adjusts her target, reaches past the phone and walks in front of it between strings. None of this counts as a shot: a hand over the black bull looks red and bright like a laser dot, but everything around it changes too. With click confirmation on, she also leaves "Count only shots with a click" on: a spot counts only with its trigger click, so a shot appears about half a second after she fires. When the phone cannot hear the click (too far away), the banner says so and she moves the phone closer.
 **Handled by:** `ShotDetector` ring test, many-spots and covered guards; `ShotAudioFusion` verdict for every shot; `SessionController` holds shots (`held`) until the verdict; `DrillReducer(settleMs)`.
 
+### US-43 Print the target on a computer · 0.4 (T3, T4)
+Jana's printer is connected to her laptop, not her phone. On Targets she picks the bullseye, sets the scale and taps **Share PDF**, sends it to herself with Signal and prints it on the laptop at "actual size". The sheet has 4 solid black dots in the corners; in the session the app finds them on its own, she confirms the outline and starts. Her older printout with square codes still works too.
+**Handled by:** `TargetExporter` (PDF/PNG into `cache/exports/`), FileProvider share; `TargetRenderer.drawDot`; `DotFinder` + `MarkerSnapper` refinement; `PrintedTargetTest`, `TargetExporterRenderTest`, smoke test.
+
 ---
 
 ## C. Traceability

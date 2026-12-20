@@ -158,6 +158,7 @@ Banners (top, non-blocking, with an action):
 - "Light changed — recalibrating…" (auto-dismiss)
 - "Lamp at the left edge masked"
 - "Phone is hot — lower frame rate"
+- "Camera too slow: 1 of 60 pictures per second. Shots will be missed." (after 3 slow seconds, < 70 % of the planned fps; D2)
 - "Bluetooth audio — timing ±0.2 s" [Use speaker]
 - "Low battery"
 
@@ -205,9 +206,10 @@ A bottom sheet that appears when a string ends (it doesn't cover the target view
 | Part | Function |
 |---|---|
 | Grid | Built-in targets (bullseye, ISSF 10 m air pistol, IPSC) and (1.0) imported custom targets. |
-| Target detail | Preview, description, scoring rule, real size. |
+| Target detail | Preview of the whole sheet as it prints (artwork at the chosen scale, the 4 black corner dots, the 100 mm bar), description, real size. |
 | Print options | Paper (A4/Letter), scale: "Full size" or "Simulate distance: I stand __ m, simulate __ m" → computed scale (warning if the artwork doesn't fit the paper). |
 | Print | Android print dialog via `PrintManager`. A hint before it opens: "Choose **100 % / Actual size**, not 'Fit to page'". Also "Save as PDF" via the same dialog. |
+| Share PDF / Share image | Renders the sheet as an exact-size A4 PDF or a 300 dpi PNG (resolution stored in the file) into `cache/exports/` and opens the system share sheet, e.g. to send it to a computer with Signal and print it there. Hint: "print it there at 100 % / actual size". |
 | Scale check (first print per printer) | Dialog: "Measure the 100 mm bar on the printout: __ mm" → stores the correction, or recommends reprinting if outside 90–110 mm. |
 
 ### SCR-15 Drill library · MVP (built-ins), 1.0 (edit/import)

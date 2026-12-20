@@ -216,7 +216,7 @@ private fun FramingView(st: SessionUiState, vm: SessionController, onExit: () ->
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp).verticalScroll(rememberScrollState())) {
         Text(when (reg) {
             RegistrationKind.DOTS -> "Point the camera at the target so all 4 dots are in the picture. Zoom in until they fill most of it, then hold the phone still (a stand helps)."
-            RegistrationKind.MARKERS -> "Point the camera at the whole sheet with all 4 square codes in the picture. Zoom in until the sheet fills most of it, then hold the phone still."
+            RegistrationKind.MARKERS -> "Point the camera at the whole sheet with all 4 black corner dots in the picture. Zoom in until the sheet fills most of it, then hold the phone still."
             else -> "Point the camera at the whole sheet, as straight-on as you can. Zoom in until the sheet fills most of the picture, then hold the phone still (a stand helps)."
         }, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
         Spacer(Modifier.height(12.dp))
@@ -286,7 +286,7 @@ private fun MarkingView(st: SessionUiState, vm: SessionController) {
         }
         Spacer(Modifier.height(8.dp))
         Text(when (st.target?.registration) {
-            RegistrationKind.MARKERS -> "Tip: tap right on the square code. The app snaps to its centre."
+            RegistrationKind.MARKERS -> "Tip: tap right on the corner dot. The app snaps to its centre."
             RegistrationKind.DOTS -> "Tip: tap on each dot. The app snaps to its centre."
             else -> "Tip: tap exactly on the paper corner. Zoom in first if the corners are small."
         }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

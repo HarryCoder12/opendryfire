@@ -16,8 +16,8 @@ share an export yourself.
 | Area | Features |
 |---|---|
 | Shot detection | Finds short laser pulses (≥ ~5 ms) at up to 60 fps (240 fps planned). Works on white paper **and on the black aiming area**: thresholds follow the local background and the dot's colour. Uses a fixed exposure plan, filters shadows, lighting changes and blinking lights, and estimates each shot's onset time with sub-frame accuracy. |
-| Target registration | **Automatic:** the app finds the 4 printed markers, or 4 black dots you drew around any target, on the live picture; you only confirm. It works in dim or uneven light and with your shadow on the target. Manual taps (snapping onto markers, dots or sheet corners) remain as a fallback. A homography maps camera pixels to real millimetres. Small shifts of the phone are followed; a large move pauses the drill and asks you to find the target again. |
-| Targets | Your own target with 4 drawn dots (enter the dot spacing; the bull is found automatically). Built-in printable targets (bullseye, ISSF 10 m air pistol, practical/IPSC-style, any sheet of paper). Print them from the app through the system print dialog. They can be scaled down to simulate a longer distance. A 100 mm bar lets you check the print scale. |
+| Target registration | **Automatic:** the app finds the 4 black corner dots printed on our targets, or 4 black dots you drew around any target, on the live picture; you only confirm. It works in dim or uneven light and with your shadow on the target. Manual taps (snapping onto dots or sheet corners) remain as a fallback. A homography maps camera pixels to real millimetres. Small shifts of the phone are followed; a large move pauses the drill and asks you to find the target again. |
+| Targets | Your own target with 4 drawn dots (enter the dot spacing; the bull is found automatically). Built-in printable targets (bullseye, ISSF 10 m air pistol, practical/IPSC-style, any sheet of paper). Print them from the app through the system print dialog, or share them as a PDF or 300 dpi PNG (e.g. with Signal to a computer) and print there at actual size. They can be scaled down to simulate a longer distance. A 100 mm bar lets you check the print scale. |
 | Drills / timer | Free practice with groups, timed strings with a random start, a par drill, the Bill drill, draw to first shot and precision. Beeps use the phone speaker; the app warns about Bluetooth latency. Volume keys start and stop strings. The app shows splits, first-shot time and hit factor. |
 | Click confirmation (optional) | An on-device detector for the trigger click (2.5 kHz high-pass, transient shape test). It learns the audio↔camera offset and marks shots as *heard*. With *Count only shots with a click* (on by default) a spot counts only when its click is heard, which removes false shots from hands or sleeves in front of the target; shots then appear about 0.5 s later. A click with no dot is offered as a *possible miss*. It is designed for noisy rooms and longer distances. Audio is analysed in 10 ms blocks in memory and is **never stored**. |
 | Analysis | Score, group size (extreme spread in mm and in angle at your distance), group centre, per-string results, and a shot editor (tap a shot to delete or restore it). Sessions are kept in History. You can export a session as CSV through the share sheet. |
@@ -129,9 +129,9 @@ Raw recordings go in `corpus/raw/`, which is git-ignored because videos show you
 - Camera frames and audio are processed in memory and discarded. Nothing is uploaded, and there is no analytics or crash reporting.
 - Backups and device transfer are disabled (`allowBackup=false` plus data-extraction rules). Data is the app's
   private database.
-- Exports (CSV, debug clip) are written only to the app's `cache/exports/` folder. They are shared through a
-  non-exported FileProvider with a one-time read grant, only when you tap Share. CSV cells are guarded against
-  formula injection.
+- Exports (CSV, target PDF/PNG, debug clip) are written only to the app's `cache/exports/` folder and deleted after
+  24 hours. They are shared through a non-exported FileProvider with a one-time read grant, only when you tap Share.
+  CSV cells are guarded against formula injection.
 - The camera and microphone are released as soon as the app goes to the background, and the drill is paused.
 
 **Safety:** dry fire only. Check that the firearm is unloaded, keep live ammunition out of the room and use a safe backstop.
