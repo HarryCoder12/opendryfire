@@ -59,6 +59,8 @@ class DrillReducer(
             is DrillState.StringDone -> if (state.nextIndex != null) beginString(state.nextIndex, e.nowNs, fx) else state
             is DrillState.Finished -> { results.clear(); beginString(0, e.nowNs, fx) }
             is DrillState.Running -> finishString(state, e.nowNs, fx) // big button: stop
+            // After an interruption (app left, camera lost, target moved) Start goes on with the string that was cut off.
+            is DrillState.Paused -> { if (state.resumeIndex == null) results.clear(); beginString(state.resumeIndex ?: 0, e.nowNs, fx) }
             else -> state
         }
         UserCommand.STOP -> when (state) {
@@ -94,11 +96,11 @@ class DrillReducer(
             val at = now + delayMs * ms
             fx += DrillEffect.ScheduleTick(at)
             DrillState.Standby(state.stringIndex, at)
-        } else state
+        } else { fx += DrillEffect.ScheduleTick(state.untilNs); state } // early tick: ask again, or the beep never comes
         is DrillState.Standby -> if (!state.beepRequested && now >= state.beepAtNs) {
             fx += DrillEffect.PlayBeep(BeepKind.START)
             state.copy(beepRequested = true)
-        } else state
+        } else { if (!state.beepRequested) fx += DrillEffect.ScheduleTick(state.beepAtNs); state }
         is DrillState.Running -> onRunningTick(state, now, fx)
         is DrillState.StringDone -> if (state.autoNextAtNs != null && now >= state.autoNextAtNs && state.nextIndex != null)
             beginString(state.nextIndex, now, fx) else state

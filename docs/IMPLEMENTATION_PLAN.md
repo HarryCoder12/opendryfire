@@ -222,7 +222,7 @@ The result is labelled with its resolution (±T). At ≤ 60 fps it is labelled "
 
 ## 9. Timer, audio and drills
 
-- **Beeps:** a 2.8 kHz sine with 5 ms raised-cosine ramps, 300 ms long, generated once into static `AudioTrack`s (`PERFORMANCE_MODE_LOW_LATENCY`, `USAGE_ASSISTANCE_SONIFICATION`) for the start, par and end beeps.
+- **Beeps:** a 2.8 kHz sine with 5 ms raised-cosine ramps, 300 ms long, generated once into static `AudioTrack`s (`PERFORMANCE_MODE_LOW_LATENCY`, `USAGE_ALARM`, so silent and vibrate mode do not mute them) for the start, par and end beeps.
 - **Real start time (R2):** after `play()`, poll `getTimestamp()` until the framePosition advances. Then `beepOutputNs = ts.nanoTime − (ts.framePosition − 0)/sampleRate·1e9`, converted to BOOTTIME (§3.3). If `getTimestamp()` doesn't advance within 200 ms (some devices or routes), fall back to the `play()` call time + an estimated latency (2 × `PROPERTY_OUTPUT_FRAMES_PER_BUFFER` / sample rate), and mark the timer as approximate.
 - **Audio route (U9):** `AudioManager.getDevices(GET_DEVICES_OUTPUTS)` plus `AudioDeviceCallback`. A Bluetooth A2DP/LE output during a timed drill shows a warning with two options: "Use phone speaker" (`AudioTrack.setPreferredDevice(builtInSpeaker)`) or "Keep (timing ±0.2 s)". No Bluetooth permission is needed.
 - **Voice:** `TextToSpeech` speaks "Make ready", "Standby" and results (A8, v1.0). Voice prompts never define timing; only the beep timestamp does.

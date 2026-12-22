@@ -61,7 +61,8 @@ class TimerAudio(private val context: Context, private val clocks: AndroidClocks
             BeepKind.PAR -> tone(2200.0, 200)
             BeepKind.END -> tone(1600.0, 400)
         }
-        val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+        // Alarm volume: a "sonification" sound is muted when the phone is on silent or vibrate, and the beep must be heard.
+        val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM)
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
         val fmt = AudioFormat.Builder().setSampleRate(sampleRate).setEncoding(AudioFormat.ENCODING_PCM_16BIT)
             .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build()
@@ -74,6 +75,9 @@ class TimerAudio(private val context: Context, private val clocks: AndroidClocks
     fun durationNs(kind: BeepKind): Long = when (kind) { BeepKind.START -> 300; BeepKind.PAR -> 200; BeepKind.END -> 400 } * 1_000_000L
 
     fun prepare() { BeepKind.entries.forEach { track(it) } }
+
+    /** The beeps' volume (alarm) is at zero. */
+    fun muted(): Boolean = am.getStreamVolume(AudioManager.STREAM_ALARM) == 0
 
     fun route(): AudioRoute {
         val outs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)

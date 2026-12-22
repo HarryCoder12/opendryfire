@@ -67,6 +67,8 @@ data class CameraCapabilitiesInfo(
     val sensorOrientation: Int,
     val focalLengthsMm: List<Float>,
     val minFocusDistance: Float,
+    /** The camera takes the frame rate as a session parameter (Android 9+). */
+    val fpsIsSessionKey: Boolean = false,
 ) {
     fun toPlannerCaps() = PlannerCaps(
         manualSensor = manualSensor, fpsRanges = aeFpsRanges, exposureRangeNs = exposureRangeNs,
@@ -114,6 +116,7 @@ class CameraRepository(context: Context) {
             sensorOrientation = c.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90,
             focalLengthsMm = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.toList() ?: emptyList(),
             minFocusDistance = c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f,
+            fpsIsSessionKey = Build.VERSION.SDK_INT >= 28 && c.availableSessionKeys.orEmpty().any { it.name == CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE.name },
         )
     }
 
@@ -226,7 +229,12 @@ class CameraController(private val repo: CameraRepository, private val clocks: A
             }
         }
         if (Build.VERSION.SDK_INT >= 28) {
-            dev.createCaptureSession(SessionConfiguration(SessionConfiguration.SESSION_REGULAR, surfaces.map { OutputConfiguration(it) }, executor, cb))
+            val cfg = SessionConfiguration(SessionConfiguration.SESSION_REGULAR, surfaces.map { OutputConfiguration(it) }, executor, cb)
+            // Tell the camera the frame rate before it picks a sensor mode; asked only later, it may stay at 30 fps (C1).
+            val c = caps; val st = stream
+            val range = if (c != null && st != null && c.fpsIsSessionKey) fpsRange(c, st.fps) else null
+            if (range != null) cfg.setSessionParameters(dev.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply { set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, range) }.build())
+            dev.createCaptureSession(cfg)
         } else {
             @Suppress("DEPRECATION") dev.createCaptureSession(surfaces, cb, handler)
         }

@@ -36,6 +36,7 @@ import io.github.opendryfire.core.detect.DotSearch
 import io.github.opendryfire.core.detect.ExposurePlan
 import io.github.opendryfire.core.detect.ExposurePlanner
 import io.github.opendryfire.core.detect.FrameView
+import io.github.opendryfire.core.detect.GrayPreview
 import io.github.opendryfire.core.detect.MarkerSnapper
 import io.github.opendryfire.core.detect.MovementMonitor
 import io.github.opendryfire.core.detect.MovementReference
@@ -416,12 +417,13 @@ class SessionController(private val c: AppContainer, private val config: Session
         // Preview ~10–20 Hz while framing/checking. During LIVE the rendered target is shown instead; the camera
         // picture is only produced when the user turns it on (battery).
         val wantPreview = when (p) {
-            Phase.FRAMING, Phase.CHECKS -> frameCounter % 3 == 0L
+            Phase.FRAMING -> frameCounter % 4 == 0L
+            Phase.CHECKS -> frameCounter % 6 == 0L // small picture; the detectors need the time
             Phase.LIVE -> showCamera && frameCounter % 6 == 0L
             else -> false
         }
         if (wantPreview) {
-            val pf = makePreview(f)
+            val pf = makePreview(f, if (p == Phase.FRAMING) 720 else 480)
             set { it.copy(preview = pf, fps = camera.measuredFps) }
         }
         if (freezeRequested.compareAndSet(true, false)) {
@@ -461,30 +463,9 @@ class SessionController(private val c: AppContainer, private val config: Session
         }
     }
 
-    private fun makePreview(f: FrameView): PreviewFrame {
-        val w = f.width; val h = f.height
-        val step = maxOf(1, maxOf(w, h) / 720)
-        val sw = w / step; val sh = h / step
-        val rot = sensorOrientation
-        val (bw, bh) = if (rot == 90 || rot == 270) sh to sw else sw to sh
-        val px = IntArray(bw * bh)
-        val row = ByteArray(w)
-        for (sy in 0 until sh) {
-            f.copyLumaRow(sy * step, 0, w, row, 0)
-            for (sx in 0 until sw) {
-                val l = row[sx * step].toInt() and 0xFF
-                val argb = (0xFF shl 24) or (l shl 16) or (l shl 8) or l
-                val (u, v) = when (rot) {
-                    90 -> (sh - 1 - sy) to sx
-                    180 -> (sw - 1 - sx) to (sh - 1 - sy)
-                    270 -> sy to (sw - 1 - sx)
-                    else -> sx to sy
-                }
-                px[v * bw + u] = argb
-            }
-        }
-        val bmp = Bitmap.createBitmap(px, bw, bh, Bitmap.Config.ARGB_8888)
-        return PreviewFrame(bmp, w, h, rot)
+    private fun makePreview(f: FrameView, maxSide: Int = 720): PreviewFrame {
+        val g = GrayPreview.of(f, maxOf(1, maxOf(f.width, f.height) / maxSide), sensorOrientation)
+        return PreviewFrame(Bitmap.createBitmap(g.argb, g.width, g.height, Bitmap.Config.ARGB_8888), f.width, f.height, sensorOrientation)
     }
 
     // ---------------------------------------------------------------- framing & marking (session thread)
@@ -735,7 +716,9 @@ class SessionController(private val c: AppContainer, private val config: Session
         val timed = drill.strings.any { it.start !is StartSignal.Manual }
         if (timed) {
             val route = audio.route()
-            rows += CheckRow("Sound", if (route == AudioRoute.BLUETOOTH && !settings.preferSpeaker) CheckState.WARN else CheckState.OK,
+            if (!settings.sound) rows += CheckRow("Sound", CheckState.WARN, "Beeps are off — turn them on in Settings")
+            else if (audio.muted()) rows += CheckRow("Sound", CheckState.WARN, "Alarm volume is zero — press volume up now, or you won't hear the beep")
+            else rows += CheckRow("Sound", if (route == AudioRoute.BLUETOOTH && !settings.preferSpeaker) CheckState.WARN else CheckState.OK,
                 if (route == AudioRoute.BLUETOOTH) (if (settings.preferSpeaker) "Bluetooth connected — beeps forced to the phone speaker" else "Bluetooth adds delay — enable \"Prefer phone speaker\"") else "Phone speaker")
         }
         if (settings.clickConfirmation) {
@@ -989,8 +972,13 @@ class SessionController(private val c: AppContainer, private val config: Session
             }) }
             is DrillEffect.ScheduleTick -> {
                 val job = scope.launch {
-                    val wait = (fx.atNs - c.clocks.bootNow()) / 1_000_000
-                    if (wait > 0) delay(wait)
+                    // Never early: delay() counts whole milliseconds, and the drill ignores a tick before its time
+                    // (a tick 0.5 ms early left the drill in "Make ready" without a beep).
+                    while (true) {
+                        val left = fx.atNs - c.clocks.bootNow()
+                        if (left <= 0) break
+                        delay(left / 1_000_000 + 1)
+                    }
                     dispatch(DrillEvent.Tick(c.clocks.bootNow()))
                 }
                 pendingTicks += job
@@ -1104,7 +1092,8 @@ class SessionController(private val c: AppContainer, private val config: Session
             interrupted = false
             sessionId?.let { c.sessions.sessions.setStatus(it, SessionStatus.ACTIVE, null) }
             // The live movement monitor checks the reopened camera within a second and raises "moved" if needed.
-            set { it.copy(banner = "Resumed — press Start for the next string") }
+            if (drill.isFreePractice) dispatch(DrillEvent.Command(UserCommand.START_NEXT, c.clocks.bootNow()))
+            else set { it.copy(banner = "Resumed — press Start for the next string") }
         }
     }
 

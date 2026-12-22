@@ -68,3 +68,36 @@ class ArrayFrame(
         }
     }
 }
+
+/**
+ * Grey ARGB preview of a frame: every [step]-th pixel, turned clockwise by [rotation] (0/90/180/270). Runs on the
+ * camera thread, so it allocates nothing per pixel.
+ */
+class GrayPreview(val width: Int, val height: Int, val argb: IntArray) {
+    companion object {
+        fun of(f: FrameView, step: Int, rotation: Int): GrayPreview {
+            val sw = f.width / step; val sh = f.height / step
+            val turned = rotation == 90 || rotation == 270
+            val bw = if (turned) sh else sw; val bh = if (turned) sw else sh
+            val px = IntArray(bw * bh)
+            val row = ByteArray(f.width)
+            for (sy in 0 until sh) {
+                f.copyLumaRow(sy * step, 0, f.width, row, 0)
+                // Where this row starts in the turned picture, and how far apart its pixels are there.
+                var o: Int; val d: Int
+                when (rotation) {
+                    90 -> { o = sh - 1 - sy; d = bw }
+                    180 -> { o = (sh - 1 - sy) * bw + sw - 1; d = -1 }
+                    270 -> { o = (sw - 1) * bw + sy; d = -bw }
+                    else -> { o = sy * bw; d = 1 }
+                }
+                var x = 0
+                for (sx in 0 until sw) {
+                    px[o] = (0xFF shl 24) or ((row[x].toInt() and 0xFF) * 0x010101)
+                    o += d; x += step
+                }
+            }
+            return GrayPreview(bw, bh, px)
+        }
+    }
+}

@@ -162,4 +162,29 @@ class DrillReducerTest {
     @Test fun drillJsonRoundTrip() {
         BuiltInDrills.all.forEach { assertEquals(it, DrillJson.decode(DrillJson.encode(it))) }
     }
+
+    /** The app's timer fired a fraction of a millisecond early: the drill ignored it and never beeped. */
+    @Test fun earlyTicksDoNotLoseTheBeep() {
+        val h = Harness(DrillReducer(BuiltInDrills.timed5, SeededRandom(1)))
+        h.send(DrillEvent.Command(UserCommand.START_NEXT, 0))
+        var fed = 0
+        while (h.effects.none { it is DrillEffect.PlayBeep }) {
+            val at = (h.effects.last { it is DrillEffect.ScheduleTick } as DrillEffect.ScheduleTick).atNs
+            val before = h.effects.count { it is DrillEffect.ScheduleTick }
+            h.send(DrillEvent.Tick(at - 400_000))
+            assertEquals(before + 1, h.effects.count { it is DrillEffect.ScheduleTick }, "an early tick must be scheduled again")
+            h.send(DrillEvent.Tick(at))
+            assertTrue(++fed < 5)
+        }
+    }
+
+    @Test fun startWorksAfterAPause() {
+        val h = Harness(DrillReducer(BuiltInDrills.timed5, SeededRandom(1)))
+        h.send(DrillEvent.Pause(PauseReason.INTERRUPTED)) // before the first string
+        h.send(DrillEvent.Command(UserCommand.START_NEXT, 0))
+        assertEquals(0, assertIs<DrillState.MakeReady>(h.state).stringIndex)
+        h.send(DrillEvent.Pause(PauseReason.TARGET_MOVED))
+        h.send(DrillEvent.Command(UserCommand.START_NEXT, 5_000 * ms))
+        assertEquals(0, assertIs<DrillState.MakeReady>(h.state).stringIndex)
+    }
 }

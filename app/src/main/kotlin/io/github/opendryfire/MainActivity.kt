@@ -47,6 +47,7 @@ object BuildConfigInfo {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        volumeControlStream = android.media.AudioManager.STREAM_ALARM // the beeps play at alarm volume
         enableEdgeToEdge()
         setContent { OdfRoot() }
     }

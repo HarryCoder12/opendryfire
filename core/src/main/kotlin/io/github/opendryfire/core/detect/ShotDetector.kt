@@ -72,6 +72,13 @@ class ShotDetector(
     private val bgV = FloatArray(hw * hh)
     private val bg = FloatArray(w * h)
     private val noise = FloatArray(w * h)
+    /**
+     * Highest luma (0..255) that is still background, per pixel: floor(bg + threshold), 255 = never a candidate
+     * (masked). The per-frame scan is then one byte comparison per pixel, which is what lets a phone keep 60 fps.
+     */
+    private val limit = ByteArray(w * h)
+    /** When each interleaved set of background rows was last updated (see [BG_STRIPES]). */
+    private val stripeTs = LongArray(BG_STRIPES)
     private val mask: BooleanArray? = ignoreMask?.also { require(it.size == w * h) }
     private val dynMask = BooleanArray(w * h)
     private var candidates = IntArray(4096)
@@ -102,6 +109,11 @@ class ShotDetector(
         if (t < tDarkF) t = tDarkF
         val n = noiseKF * noise[i]
         return if (n > t) n else t
+    }
+
+    private fun updateLimit(i: Int) {
+        limit[i] = if (dynMask[i] || (mask != null && mask[i])) 255.toByte()
+        else (bg[i] + thresholdAt(i)).toInt().coerceIn(0, 255).toByte()
     }
 
     /** [ringChange]: fraction of the ring around the spot that changed too (motion, not a laser; D16d). */
@@ -164,6 +176,8 @@ class ShotDetector(
             }
             prevMeanLuma = sum.toDouble() / (w * h)
             stats.lastMeanLuma = prevMeanLuma
+            stripeTs.fill(ts)
+            if (frameCount == config.warmupFrames.toLong()) for (i in 0 until w * h) updateLimit(i)
             return events
         }
 
@@ -171,12 +185,12 @@ class ShotDetector(
         nCand = 0
         stamp++
         var sum = 0L
+        val yb = yBuf; val lim = limit
         for (i in 0 until w * h) {
-            val yv = yBuf[i].toInt() and 0xFF
+            val yv = yb[i].toInt() and 0xFF
             sum += yv
-            val d = yv - bg[i]
             // Dark (black ring) areas reflect much less laser light: the threshold scales with the background.
-            if (d > thresholdAt(i) && (mask == null || !mask[i]) && !dynMask[i]) {
+            if (yv > (lim[i].toInt() and 0xFF)) {
                 if (nCand == candidates.size) candidates = candidates.copyOf(nCand * 2)
                 candidates[nCand++] = i
                 candStamp[i] = stamp
@@ -201,6 +215,8 @@ class ShotDetector(
             for (t in tracks) if (!t.isStatic) events += DetectorEvent.ShotCancelled(t.id, CancelReason.LIGHTING_CHANGE)
             tracks.clear()
             dynMask.fill(false)
+            stripeTs.fill(ts)
+            for (i in 0 until w * h) updateLimit(i)
             suppressUntilNs = ts + config.lightingSuppressNs
             fastBaselineUntilNs = ts + 1_000_000_000L
             events += DetectorEvent.LightingChanged(ts)
@@ -211,18 +227,22 @@ class ShotDetector(
         val blobs = findBlobs()
         stats.lastBlobs = blobs.size
 
-        // Background update (not on candidate pixels).
+        // Background update (not on candidate pixels), every BG_STRIPES-th row per frame: the background is slow (≈1 s),
+        // so each row can wait a few frames; its step then covers the whole time since its last update.
+        val stripe = (frameCount % BG_STRIPES).toInt()
         val tau = if (ts < fastBaselineUntilNs) 100_000_000.0 else config.backgroundTauNs.toDouble()
-        val alpha = (1.0 - exp(-dt / tau)).toFloat()
-        for (i in 0 until w * h) {
+        val alpha = (1.0 - exp(-(ts - stripeTs[stripe]) / tau)).toFloat()
+        stripeTs[stripe] = ts
+        for (r in stripe until h step BG_STRIPES) for (i in r * w until (r + 1) * w) {
             if (candStamp[i] == stamp) continue
             val yv = (yBuf[i].toInt() and 0xFF).toFloat()
             val d = yv - bg[i]
             bg[i] += d * alpha
             val nz = noise[i] + (abs(d) - noise[i]) * alpha
             noise[i] = if (nz < 1f) 1f else nz
+            updateLimit(i)
         }
-        for (i in 0 until hw * hh) {
+        for (r in stripe until hh step BG_STRIPES) for (i in r * hw until (r + 1) * hw) {
             val v = (vBuf[i].toInt() and 0xFF).toFloat()
             val d = v - bgV[i]
             // A one-frame laser pulse barely moves the slow background; a large jump is held back like luma candidates.
@@ -459,7 +479,10 @@ class ShotDetector(
     private fun setDynMask(p: Vec2, r: Double, value: Boolean) {
         val x0 = (p.x - r).toInt().coerceAtLeast(0); val x1 = (p.x + r).toInt().coerceAtMost(w - 1)
         val y0 = (p.y - r).toInt().coerceAtLeast(0); val y1 = (p.y + r).toInt().coerceAtMost(h - 1)
-        for (y in y0..y1) for (x in x0..x1) if (hypot(x - p.x, y - p.y) <= r) dynMask[y * w + x] = value
+        for (y in y0..y1) for (x in x0..x1) if (hypot(x - p.x, y - p.y) <= r) {
+            dynMask[y * w + x] = value
+            updateLimit(y * w + x)
+        }
     }
 
     private fun sampleMedianNoise(): Double {
@@ -468,5 +491,10 @@ class ShotDetector(
         val s = FloatArray(n) { noise[minOf(w * h - 1, it * step)] }
         s.sort()
         return s[n / 2].toDouble()
+    }
+
+    private companion object {
+        /** The background is updated in this many interleaved row sets, one per frame. */
+        const val BG_STRIPES = 4
     }
 }
