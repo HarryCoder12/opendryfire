@@ -7,6 +7,7 @@ import kotlinx.serialization.json.Json
 /** MVP starter set (R5, IMPLEMENTATION_PLAN §9). */
 object BuiltInDrills {
     const val FREE_PRACTICE_ID = "free-practice"
+    const val DRAW_ID = "draw-first-shot"
     private val random2to4 = StartSignal.RandomBeep(2000, 4000)
 
     val freePractice = DrillDefinition(
@@ -33,7 +34,7 @@ object BuiltInDrills {
         scoring = DrillScoring.HIT_FACTOR,
     )
     val draw = DrillDefinition(
-        id = "draw-first-shot", name = "Draw to first shot", description = "From the holster (or low ready), one shot after a random beep. Goal: under 2.0 s with a hit.",
+        id = DRAW_ID, name = "Draw to first shot", description = "From the holster (or low ready), one shot after a random beep. Goal: under 2.0 s with a hit. 10 rounds; the next one starts by itself.",
         discipline = Discipline.PRACTICAL, strings = listOf(StringSpec(1, StartSignal.RandomBeep(2000, 5000), endAfterIdleMs = 500)), repeat = 10,
         scoring = DrillScoring.POINTS, pass = PassCriteria(maxTimeMs = 2000, minHits = 1),
     )

@@ -187,4 +187,31 @@ class DrillReducerTest {
         h.send(DrillEvent.Command(UserCommand.START_NEXT, 5_000 * ms))
         assertEquals(0, assertIs<DrillState.MakeReady>(h.state).stringIndex)
     }
+
+    @Test fun drawDrillRunsItsRoundsByItselfAndStopCancels() {
+        val h = Harness(DrillReducer(BuiltInDrills.draw, SeededRandom(1), autoRepeatDelayMs = 5000, autoRestart = false))
+        h.send(DrillEvent.Command(UserCommand.START_NEXT, 0))
+        var now = 0L
+        repeat(10) { round ->
+            h.send(DrillEvent.Tick(assertIs<DrillState.MakeReady>(h.state).untilNs))
+            val beep = assertIs<DrillState.Standby>(h.state).beepAtNs
+            h.send(DrillEvent.Tick(beep)); h.send(DrillEvent.BeepPlayed(BeepKind.START, beep))
+            now = beep + 1500 * ms
+            h.send(DrillEvent.Shot(DrillShot(round.toLong(), now, 5.0, false)))
+            if (round < 9) {
+                val done = assertIs<DrillState.StringDone>(h.state)
+                assertEquals(now + 5000 * ms, done.autoNextAtNs)
+                h.send(DrillEvent.Tick(done.autoNextAtNs!!))
+                assertEquals(round + 1, assertIs<DrillState.MakeReady>(h.state).stringIndex)
+            }
+        }
+        assertEquals(null, assertIs<DrillState.Finished>(h.state).autoRestartAtNs)
+
+        val h2 = Harness(DrillReducer(BuiltInDrills.draw, SeededRandom(1), autoRepeatDelayMs = 5000))
+        val start = toRunning(h2, 9000)
+        h2.send(DrillEvent.Shot(DrillShot(1, start + 1000 * ms, 5.0, false)))
+        h2.send(DrillEvent.Command(UserCommand.STOP, start + 2000 * ms))
+        h2.send(DrillEvent.Tick(start + 6000 * ms))
+        assertIs<DrillState.StringDone>(h2.state)
+    }
 }

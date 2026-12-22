@@ -25,6 +25,9 @@ data class PixelShot(
     val areaPx: Int,
     val energy: Double,
     val confidence: Double,
+    /** Motion measures of the strongest frame (D16d), for the debug log: see ringChange / ringColor in [ShotDetector]. */
+    val ringChange: Double = 0.0,
+    val ringColor: Double = 0.0,
 )
 
 enum class CancelReason { STATIC_LIGHT, LIGHTING_CHANGE, BLINKER, MOTION }
@@ -117,7 +120,7 @@ class ShotDetector(
     }
 
     /** [ringChange]: fraction of the ring around the spot that changed too (motion, not a laser; D16d). */
-    private class Blob(val area: Int, val cx: Double, val cy: Double, val energy: Double, val peakLuma: Int, val peakDelta: Int, val peakColor: Int, val meanCr: Double, val ringChange: Double)
+    private class Blob(val area: Int, val cx: Double, val cy: Double, val energy: Double, val peakLuma: Int, val peakDelta: Int, val peakColor: Int, val meanCr: Double, val ringChange: Double, val ringColor: Double)
 
     private class Track(val id: Long, val firstTs: Long, val onsetNs: Long, val uncertaintyNs: Long) {
         var lastTs = firstTs
@@ -129,6 +132,7 @@ class ShotDetector(
         var isStatic = false
         /** Ring change (D16d) of the frame with the strongest rise: a pulse that started mid-frame is judged lit. */
         var peakRing = 0.0
+        var peakRingColor = 0.0
         val pos get() = Vec2(sumXE / sumE, sumYE / sumE)
         var maskRadius = 0.0
     }
@@ -138,11 +142,19 @@ class ShotDetector(
     private val tracks = ArrayList<Track>()
     private val recent = ArrayDeque<Recent>()
     private val blinkerMasks = ArrayList<Pair<Vec2, Double>>()
+    /** Times of the last spots rejected as motion (busy guard, D16e). */
+    private val rejectedAt = ArrayDeque<Long>()
+
+    private fun rejectMotion(ts: Long, n: Int = 1) {
+        stats.motionRejected += n
+        repeat(n) { rejectedAt.addLast(ts) }
+        while (rejectedAt.size > 64) rejectedAt.removeFirst()
+    }
 
     val stats = DetectorStats()
 
     fun reset() {
-        frameCount = 0; prevMeanLuma = -1.0; usualMean = -1.0; tracks.clear(); recent.clear(); prevTs = Long.MIN_VALUE
+        frameCount = 0; prevMeanLuma = -1.0; usualMean = -1.0; tracks.clear(); recent.clear(); rejectedAt.clear(); prevTs = Long.MIN_VALUE
         dynMask.fill(false); blinkerMasks.clear()
     }
 
@@ -287,7 +299,7 @@ class ShotDetector(
             if (recent.any { it.pos.distanceTo(pos) < max(config.minSeparationPx, 10.0) && ts - it.endNs < config.cooldownNs }) continue
             if (blinkerMasks.any { it.first.distanceTo(pos) < it.second }) continue
             // Obvious motion is dropped at once; the rest is judged on the pulse's strongest frame (finishTrack).
-            if (b.ringChange > 2 * config.ringChangeFraction) { stats.motionRejected++; continue }
+            if (b.ringChange > 2 * config.ringChangeFraction) { rejectMotion(ts); continue }
             val rowStart = rowStartNs(m, b.cy)
             val t = Track(nextId++, ts, rowStart + m.exposureNs / 2, max(m.exposureNs, m.frameDurationNs) / 2)
             addToTrack(t, b, ts)
@@ -296,7 +308,7 @@ class ShotDetector(
         }
         // One laser makes one spot; several new spots at once are sensor noise (dark picture) or motion.
         if (born.size > config.maxNewSpotsPerFrame) {
-            tracks.removeAll(born.toSet()); stats.motionRejected += born.size
+            tracks.removeAll(born.toSet()); rejectMotion(ts, born.size)
         } else for (t in born) events += DetectorEvent.ShotStarted(t.id, toFrame(t.pos), t.onsetNs)
 
         // Static lights and finished tracks.
@@ -328,9 +340,10 @@ class ShotDetector(
     private fun finishTrack(t: Track, m: FrameMeta, events: MutableList<DetectorEvent>) {
         val duration = (t.lastTs - t.firstTs) + m.exposureNs
         val pos = t.pos
-        if (t.peakRing > config.ringChangeFraction) {
+        val busy = rejectedAt.count { it >= t.firstTs - config.busyWindowNs } >= config.busySpots
+        if (t.peakRing > config.ringChangeFraction || t.peakRingColor > config.ringColorFraction || busy) {
             // Something moved around the spot at its brightest: a hand, sleeve or body, not a laser.
-            stats.motionRejected++
+            if (!busy) rejectMotion(t.lastTs) else stats.motionRejected++
             events += DetectorEvent.ShotCancelled(t.id, CancelReason.MOTION)
             return
         }
@@ -362,7 +375,7 @@ class ShotDetector(
                 id = t.id, centroidPx = toFrame(pos), onsetNs = t.onsetNs, uncertaintyNs = t.uncertaintyNs,
                 durationNs = duration, frames = t.frames, peakLuma = t.peakLuma, peakDelta = t.peakDelta,
                 peakColor = t.peakColor, meanCrOffset = t.sumCr / t.frames, areaPx = t.maxArea, energy = t.sumE,
-                confidence = confidence,
+                confidence = confidence, ringChange = t.peakRing, ringColor = t.peakRingColor,
             ),
         )
     }
@@ -372,7 +385,7 @@ class ShotDetector(
         t.lastTs = ts; t.missed = 0
         if (newFrame) { t.frames++; t.sumCr += b.meanCr }
         t.sumE += b.energy; t.sumXE += b.cx * b.energy; t.sumYE += b.cy * b.energy
-        if (b.peakDelta > t.peakDelta) t.peakRing = b.ringChange
+        if (b.peakDelta > t.peakDelta) { t.peakRing = b.ringChange; t.peakRingColor = b.ringColor }
         t.peakLuma = max(t.peakLuma, b.peakLuma); t.peakDelta = max(t.peakDelta, b.peakDelta)
         t.peakColor = max(t.peakColor, b.peakColor); t.maxArea = max(t.maxArea, b.area)
     }
@@ -438,7 +451,7 @@ class ShotDetector(
             // Partial exposures (pulse split over frames) scale chroma with luma, so the colour gate scales too.
             val requiredColor = maxOf(config.minColor.toDouble(), minOf(config.tColor.toDouble(), config.minColorRatio * peakDelta))
             if (!config.anyColor && peakColor < requiredColor) continue
-            out += Blob(area, sx / e, sy / e, e, peakLuma, peakDelta, peakColor, if (crN > 0) crSum / crN else 0.0, ringChange(sx / e, sy / e, area, peakDelta))
+            out += Blob(area, sx / e, sy / e, e, peakLuma, peakDelta, peakColor, if (crN > 0) crSum / crN else 0.0, ringChange(sx / e, sy / e, area, peakDelta), ringColor(sx / e, sy / e, area, peakColor))
         }
         return out
     }
@@ -464,6 +477,28 @@ class ShotDetector(
             sum += abs((yBuf[i].toInt() and 0xFF) - bg[i])
         }
         return if (n < 8 || peakDelta <= 0) 0.0 else sum / n / peakDelta
+    }
+
+    /**
+     * Mean colour rise in the ring around a spot, relative to the spot's own (D16e). A hand is about as bright as
+     * paper, so over a printed target only the black parts seem to light up and [ringChange] stays low; but the skin
+     * colours the paper around them just as much. A laser colours only its spot.
+     */
+    private fun ringColor(cx: Double, cy: Double, area: Int, peakColor: Int): Double {
+        if (peakColor <= 0) return 0.0
+        val rb = kotlin.math.sqrt(area / Math.PI)
+        val r1 = (2 * rb + 3) / 2; val r2 = r1 + max(4.0, rb)            // half-resolution pixels
+        val hx = (cx + roi.left) / 2 - hx0; val hy = (cy + roi.top) / 2 - hy0
+        var n = 0; var sum = 0.0
+        for (y in (hy - r2).toInt().coerceAtLeast(0)..(hy + r2).toInt().coerceAtMost(hh - 1))
+            for (x in (hx - r2).toInt().coerceAtLeast(0)..(hx + r2).toInt().coerceAtMost(hw - 1)) {
+                val r = hypot(x - hx, y - hy)
+                if (r < r1 || r > r2) continue
+                val i = y * hw + x
+                n++; sum += (vBuf[i].toInt() and 0xFF) - bgV[i]
+            }
+        if (n < 8) return 0.0
+        return (if (config.color == LaserColor.RED) sum else -sum) / n / peakColor
     }
 
     private fun maskedAreaLit(p: Vec2, r: Double): Boolean {

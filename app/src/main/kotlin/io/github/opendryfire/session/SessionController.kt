@@ -800,7 +800,7 @@ class SessionController(private val c: AppContainer, private val config: Session
     private fun clickRequired() = settings.clickConfirmation && settings.clickRequired && fusion != null && mic?.silentInput != true
 
     private suspend fun onShot(s: PixelShot) {
-        dbg("shot id=${s.id} px=%.1f,%.1f conf=%.2f peak=%d color=%d phase=$phase".format(java.util.Locale.ROOT, s.centroidPx.x, s.centroidPx.y, s.confidence, s.peakDelta, s.peakColor), s.onsetNs)
+        dbg("shot id=${s.id} px=%.1f,%.1f conf=%.2f peak=%d color=%d ring=%.2f ringColor=%.2f phase=$phase".format(java.util.Locale.ROOT, s.centroidPx.x, s.centroidPx.y, s.confidence, s.peakDelta, s.peakColor, s.ringChange, s.ringColor), s.onsetNs)
         if ((phase == Phase.CHECKS || phase == Phase.LIVE) && clickRequired()) {
             // Shown once its trigger click is heard (≈0.4–0.7 s); a hand or sleeve makes no click and is dropped.
             held[s.id] = s
@@ -918,7 +918,12 @@ class SessionController(private val c: AppContainer, private val config: Session
         ))
         sessionId = id
         // D18b holds shots up to ≈0.7 s for their click: string ends wait for them (par beeps do not).
-        reducer = DrillReducer(drill, SeededRandom(System.nanoTime()), autoRepeatDelayMs = if (settings.autoRepeat) settings.autoRepeatDelayMs else null,
+        reducer = DrillReducer(drill, SeededRandom(System.nanoTime()), autoRepeatDelayMs = when {
+                drill.id == BuiltInDrills.DRAW_ID && settings.drawRepeat -> settings.drawRepeatDelayMs
+                settings.autoRepeat -> settings.autoRepeatDelayMs
+                else -> null
+            },
+            autoRestart = settings.autoRepeat,
             settleMs = if (settings.clickConfirmation && settings.clickRequired) 800 else 0)
         drillState = DrillState.Idle
         enterPhase(Phase.LIVE)
@@ -1027,7 +1032,7 @@ class SessionController(private val c: AppContainer, private val config: Session
         // The microphone also runs for the debug recording when click confirmation is off; then there is no fusion.
         val f = if (settings.clickConfirmation) ShotAudioFusion() else null
         val m = MicClickSource(c.appContext, c.clocks) { click ->
-            recorder?.note("click snr=%.1f high=%.2f decay=%.0f ms".format(java.util.Locale.ROOT, click.snr, click.highFraction, click.decayMs), click.timeNs)
+            recorder?.note("click snr=%.1f high=%.2f decay=%.0f ms peak=%.4f before=%.2f".format(java.util.Locale.ROOT, click.snr, click.highFraction, click.decayMs, click.peak, click.before), click.timeNs)
             if (f != null) scope.launch { f.onClick(click) }
         }
         m.pcmTap = recorder?.let { r -> r::onPcm }

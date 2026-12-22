@@ -19,7 +19,7 @@ PAGE = """<!DOCTYPE html><html lang="en"><meta charset="utf-8"><meta name="viewp
 <title>Upload videos</title><style>body{font:18px sans-serif;max-width:600px;margin:24px auto;padding:0 16px}
 input,button,textarea{font:inherit;width:100%;box-sizing:border-box;padding:12px;margin:6px 0 18px}progress{width:100%}
 .f{margin:14px 0;overflow-wrap:anywhere}</style><p><a href="/app.apk" download="OpenDryFire.apk">Download the newest app (release APK)</a></p><h1>Upload videos</h1>
-<label>Folder<input id="dir" value="vid6"></label>
+<label>Folder<input id="dir" value="vid7"></label>
 <label>Notes (real shots, light, distance…)<textarea id="notes" rows="3"></textarea></label>
 <label>Files (choose several, or add more at any time)<input id="files" type="file" multiple></label>
 <button id="go">Upload</button><p>Keep this page open and the screen on until it says Done: all files saved.</p><h2 id="sum"></h2><div id="list"></div>

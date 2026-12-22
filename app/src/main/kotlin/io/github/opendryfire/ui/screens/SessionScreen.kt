@@ -335,6 +335,19 @@ private fun elapsedNs(startNs: Long?): Long {
     return v
 }
 
+/** Boottime ns at which the next round starts by itself, or null. */
+private fun autoNextAt(s: DrillState): Long? = (s as? DrillState.StringDone)?.autoNextAtNs ?: (s as? DrillState.Finished)?.autoRestartAtNs
+
+/** "Next in 3 s" while a round is about to start by itself, else the plain [label]. */
+@Composable
+private fun labelWithCountdown(s: DrillState, label: String): String {
+    val at = autoNextAt(s)
+    val left by produceState(0L, at) {
+        while (at != null) { value = ((at - SystemClock.elapsedRealtimeNanos() + 999_999_999) / 1_000_000_000).coerceAtLeast(0); kotlinx.coroutines.delay(100) }
+    }
+    return if (at != null) "Next in $left s" else label
+}
+
 private fun stateLabel(s: DrillState): Pair<String, Color> = when (s) {
     DrillState.Idle -> "Ready" to ShotColors.Neutral
     is DrillState.MakeReady -> "Make ready" to RangeColors.Standby
@@ -413,7 +426,7 @@ private fun LiveView(st: SessionUiState, vm: SessionController, onFinish: () -> 
             Surface(color = animated.copy(alpha = 0.22f), shape = RoundedCornerShape(50)) {
                 Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(10.dp).clip(RoundedCornerShape(50)).background(animated)); Spacer(Modifier.width(6.dp))
-                    Text(label, fontWeight = FontWeight.SemiBold)
+                    Text(labelWithCountdown(st.drillState, label), fontWeight = FontWeight.SemiBold)
                 }
             }
             Spacer(Modifier.weight(1f))
@@ -457,7 +470,8 @@ private fun Controls(st: SessionUiState, vm: SessionController, onFinish: () -> 
         if (st.drill.isFreePractice) {
             FilledTonalButton(onClick = { vm.newGroup() }, modifier = Modifier.weight(1f).height(56.dp)) { Icon(OdfIcons.Plus, null); Spacer(Modifier.width(6.dp)); Text("New group") }
         } else {
-            val running = st.drillState is DrillState.Running || st.drillState is DrillState.Standby || st.drillState is DrillState.MakeReady
+            val running = st.drillState is DrillState.Running || st.drillState is DrillState.Standby || st.drillState is DrillState.MakeReady ||
+                autoNextAt(st.drillState) != null // Stop also cancels the automatic next round
             Button(
                 onClick = { vm.command(if (running) UserCommand.STOP else UserCommand.START_NEXT) },
                 colors = if (running) ButtonDefaults.buttonColors(containerColor = ShotColors.Bad) else ButtonDefaults.buttonColors(),
@@ -484,7 +498,7 @@ private fun RangeView(st: SessionUiState, vm: SessionController) {
     val elapsed = elapsedNs(st.stringStartNs)
     Column(Modifier.fillMaxSize().clickable { vm.toggleRangeLayout() }) {
         Box(Modifier.fillMaxWidth().height(64.dp).background(animated), contentAlignment = Alignment.Center) {
-            Text(label.uppercase(), color = Color.Black, fontSize = 32.sp, fontWeight = FontWeight.Black)
+            Text(labelWithCountdown(st.drillState, label).uppercase(), color = Color.Black, fontSize = 32.sp, fontWeight = FontWeight.Black)
         }
         Column(Modifier.weight(1f).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
             Text(shots.lastOrNull()?.label ?: "–", color = Color.White, fontSize = 120.sp, fontWeight = FontWeight.Black)

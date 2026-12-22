@@ -95,4 +95,30 @@ class AudioTest {
         val out = (0L..8000L step 50).flatMap { f.advance(it * ms) }
         assertEquals(listOf(5L), out.filterIsInstance<AudioVerdict.NotHeard>().filter { it.expected }.map { it.shotId })
     }
+
+    /** vid7: pulling the slide is a series of loud clacks; the trigger is one click out of silence. */
+    @Test fun slideNoiseIsNotAShot() {
+        val a = SyntheticAudio(sr, 14_000)
+        val triggers = listOf(1000.0, 3500.0, 6000.0, 8500.0)
+        triggers.forEach { a.addClick(it, 0.3) }
+        // The slide between shots, as loud as the trigger; the last one while a false spot is seen.
+        for (t in listOf(2000.0, 7000.0, 11_000.0)) for ((d, amp) in listOf(0.0 to 0.25, 130.0 to 0.2, 300.0 to 0.35, 450.0 to 0.25)) a.addClick(t + d, amp)
+        val clicks = detect(a)
+        triggers.forEach { t -> assertTrue(clicks.first { kotlin.math.abs(it.timeNs / 1e6 - t) < 3 }.before < 0.1) }
+        val f = ShotAudioFusion()
+        clicks.forEach { f.onClick(it) }
+        triggers.forEachIndexed { i, t -> f.onShot(i + 1L, ((t - 150) * ms).toLong(), 8 * ms) }
+        f.onShot(9, (11_300 - 150) * ms, 8 * ms)
+        val out = (0L..14_000L step 20).flatMap { f.advance(it * ms) }
+        assertEquals(listOf(1L, 2L, 3L, 4L), out.filterIsInstance<AudioVerdict.Heard>().map { it.shotId })
+        assertEquals(listOf(9L), out.filterIsInstance<AudioVerdict.NotHeard>().map { it.shotId })
+        assertTrue(out.none { it is AudioVerdict.HeardNotSeen }, "$out")
+    }
+
+    @Test fun fastShotsStillConfirmEachOther() {
+        val f = ShotAudioFusion()
+        (0..5).forEach { f.onShot(it + 1L, (1000L + it * 200) * ms, 8 * ms); f.onClick(ClickEvent((1150L + it * 200) * ms, 0.1, 20.0, 0.8, 15.0, before = if (it == 0) 0.0 else 1.0)) }
+        val out = (0L..5000L step 20).flatMap { f.advance(it * ms) }
+        assertEquals(6, out.count { it is AudioVerdict.Heard }, "$out")
+    }
 }

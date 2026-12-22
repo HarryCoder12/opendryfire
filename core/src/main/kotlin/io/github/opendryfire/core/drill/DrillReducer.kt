@@ -18,6 +18,8 @@ class DrillReducer(
     private val makeReadyMs: Long = 1500,
     private val firstShotTimeoutMs: Long = 10_000,
     private val settleMs: Long = 0,
+    /** With auto-repeat: also start the whole drill again after its last string. */
+    private val autoRestart: Boolean = true,
 ) {
     private val ms = 1_000_000L
     private val settleNs get() = settleMs * ms
@@ -218,8 +220,9 @@ class DrillReducer(
         } else {
             fx += DrillEffect.Speak(Phrase.DRILL_COMPLETE)
             fx += DrillEffect.DrillFinished(results.toList())
-            auto?.let { fx += DrillEffect.ScheduleTick(it) }
-            if (drill.totalStrings == 1) DrillState.StringDone(r, 0, auto) else DrillState.Finished(results.toList(), auto)
+            val again = auto?.takeIf { autoRestart }
+            again?.let { fx += DrillEffect.ScheduleTick(it) }
+            if (drill.totalStrings == 1) DrillState.StringDone(r, 0, again) else DrillState.Finished(results.toList(), again)
         }
     }
 

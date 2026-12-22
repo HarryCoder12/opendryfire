@@ -15,8 +15,10 @@ import kotlin.math.sqrt
  * @param snr peak high-band envelope / noise floor.
  * @param highFraction share of the click's energy above the high-pass corner (clicks ≈ 0.7–0.9, voice/thumps < 0.3).
  * @param decayMs time from peak until the envelope falls below 10 % of it.
+ * @param before loudest sound in the 0.3 s before the click, relative to its peak. A trigger breaks out of silence
+ *   (≤ 0.02 in all recordings); pulling the slide is a series of loud clacks (mostly 0.1–1.6).
  */
-data class ClickEvent(val timeNs: Long, val peak: Double, val snr: Double, val highFraction: Double, val decayMs: Double)
+data class ClickEvent(val timeNs: Long, val peak: Double, val snr: Double, val highFraction: Double, val decayMs: Double, val before: Double = 0.0)
 
 data class ClickDetectorConfig(
     /** High-pass corner; real clicks centre at ~8 kHz, speech and room rumble sit far below. */
@@ -70,6 +72,9 @@ class ClickDetector(val sampleRate: Int, val config: ClickDetectorConfig = Click
     private var evBlocks = 0
     private var evDecayBlocks = -1
     private var refractoryUntilNs = Long.MIN_VALUE
+    /** 1 ms levels of the last 0.3 s, for [ClickEvent.before]. */
+    private val history = DoubleArray(300)
+    private var evBefore = 0.0
 
     /** Current noise floor (1 ms RMS of the high band), for diagnostics and the SCR-07 sound check. */
     val noiseFloor: Double get() = if (logFloor.isNaN()) 0.0 else exp(logFloor)
@@ -105,6 +110,7 @@ class ClickDetector(val sampleRate: Int, val config: ClickDetectorConfig = Click
         val snr = rms / floor
         val prev = prevRms
         prevRms = rms
+        history[blocksSeen % history.size] = rms
         if (active) {
             evBlocks++
             evHi += eHi; evAll += eAll
@@ -125,6 +131,9 @@ class ClickDetector(val sampleRate: Int, val config: ClickDetectorConfig = Click
             active = true
             evStartNs = tNs; evPeak = rms; evPeakBlock = 0; evBlocks = 0
             evHi = eHi; evAll = eAll; evDecayBlocks = -1
+            // The block before the onset may already hold the start of the click.
+            evBefore = 0.0
+            for (k in 3 until history.size) evBefore = maxOf(evBefore, history[(blocksSeen - k).mod(history.size)])
         }
     }
 
@@ -134,6 +143,6 @@ class ClickDetector(val sampleRate: Int, val config: ClickDetectorConfig = Click
         val hiFrac = if (evAll > 0) evHi / evAll else 0.0
         val decayMs = if (tooLong) config.maxDecayMs + 1 else evDecayBlocks.toDouble() * 1000.0 * block / sampleRate
         if (tooLong || hiFrac < config.minHighFraction) return
-        out += ClickEvent(evStartNs, evPeak, evPeak / floor, hiFrac, decayMs)
+        out += ClickEvent(evStartNs, evPeak, evPeak / floor, hiFrac, decayMs, evBefore / evPeak)
     }
 }

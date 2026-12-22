@@ -229,7 +229,11 @@ fun NewSessionScreen(presetDrill: String?, onBack: () -> Unit, onStart: (Session
         OutlinedTextField(distanceText, { distanceText = it.filter { ch -> ch.isDigit() || ch == '.' }.take(5) }, label = { Text("metres") }, singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.fillMaxWidth())
         SectionTitle("Drill")
-        BuiltInDrills.all.forEach { d -> ChoiceRow(d.name, d.description, selected = drill.id == d.id) { drill = d } }
+        val settings by c.settings.settings.collectAsStateWithLifecycle(AppSettings())
+        BuiltInDrills.all.forEach { d ->
+            ChoiceRow(d.name, d.description, selected = drill.id == d.id) { drill = d }
+            if (d.id == BuiltInDrills.DRAW_ID && drill.id == d.id) DrawRepeatRows(settings) { f -> scope.launch { c.settings.update(f) } }
+        }
         Spacer(Modifier.height(16.dp))
         val dist = distanceText.toDoubleOrNull()?.takeIf { it in 0.5..100.0 }
         val w = sheetW.toDoubleOrNull()?.takeIf { it in 50.0..2000.0 }

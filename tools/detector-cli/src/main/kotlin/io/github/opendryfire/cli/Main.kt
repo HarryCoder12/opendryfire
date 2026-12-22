@@ -67,9 +67,9 @@ private fun run(f: File, anyColor: Boolean, tAbs: Int?, roiArg: IntRect?, decima
                 is DetectorEvent.ShotCompleted -> {
                     n++
                     val s = e.shot
-                    println("shot %d t=%.3fs x=%.1f y=%.1f frames=%d dur=%.1fms peakΔ=%d color=%d conf=%.2f".format(
+                    println("shot %d t=%.3fs x=%.1f y=%.1f frames=%d dur=%.1fms peakΔ=%d color=%d conf=%.2f ring=%.2f ringColor=%.2f".format(
                         n, (s.onsetNs - t0) / 1e9, s.centroidPx.x + r.header.roi.left, s.centroidPx.y + r.header.roi.top,
-                        s.frames, s.durationNs / 1e6, s.peakDelta, s.peakColor, s.confidence))
+                        s.frames, s.durationNs / 1e6, s.peakDelta, s.peakColor, s.confidence, s.ringChange, s.ringColor))
                 }
                 is DetectorEvent.ShotStarted, is DetectorEvent.ShotCancelled -> Unit
                 else -> println("event t=%.3fs %s".format((frame.meta.sensorTimestampNs - t0) / 1e9, e))

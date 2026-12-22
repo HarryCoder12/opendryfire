@@ -123,7 +123,7 @@ class DetectorTest {
             addHand(Vec2(160.0, -70.0), Vec2(160.0, 310.0), 1500 * ms, 300 * ms, radiusPx = 40.0, luma = 30.0, red = 20.0)
             addPulse(Vec2(160.0, 120.0), 2600 * ms, 12 * ms)
         }
-        val unguarded = DetectorConfig.DEFAULT.copy(ringChangeFraction = 100.0, maxNewSpotsPerFrame = 100)
+        val unguarded = DetectorConfig.DEFAULT.copy(ringColorFraction = 9.0, busySpots = 9999, ringChangeFraction = 100.0, maxNewSpotsPerFrame = 100)
         assertTrue(shots(run(scene(), exposureMs = 16, durationMs = 3200, cfg = unguarded)).size > 1, "the scene must fool a detector without the guard")
         val found = shots(run(scene(), exposureMs = 16, durationMs = 3200))
         assertEquals(1, found.size, "hand taken for a shot: ${found.map { it.onsetNs / ms }}")
@@ -177,5 +177,18 @@ class DetectorTest {
         val prof = p.result().profile!!
         assertEquals(LaserColor.GREEN, prof.color)
         assertEquals(5, prof.shots)
+    }
+
+    /** vid7: a hand as bright as the paper lights up only the black print, in skin red. */
+    @Test fun handOverBlackPrintIsNotAShot() {
+        fun scene() = SyntheticScene(320, 240, seed = 21).apply {
+            for (p in listOf(Vec2(80.0, 70.0), Vec2(160.0, 120.0), Vec2(250.0, 170.0))) addBlackDisc(p, 9.0)
+            addHand(Vec2(-60.0, 120.0), Vec2(380.0, 120.0), 1000 * ms, 500 * ms, radiusPx = 55.0, luma = 60.0, red = 30.0)
+            addPulse(Vec2(160.0, 60.0), 3000 * ms, 20 * ms)
+        }
+        val old = DetectorConfig.DEFAULT.copy(ringColorFraction = 9.0, busySpots = 9999)
+        assertTrue(shots(run(scene(), durationMs = 4000, cfg = old)).size > 1, "the scene must be hard enough to fool the old rules")
+        val found = shots(run(scene(), durationMs = 4000))
+        assertEquals(1, found.size, "found $found"); assertTrue(found[0].centroidPx.distanceTo(Vec2(160.0, 60.0)) < 1)
     }
 }

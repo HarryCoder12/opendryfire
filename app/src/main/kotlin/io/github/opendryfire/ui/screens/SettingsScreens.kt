@@ -81,6 +81,16 @@ private fun <T> ChipRow(title: String, options: List<Pair<T, String>>, selected:
     }
 }
 
+/** Draw drill: automatic next round and its pause; shown in Settings and when the drill is chosen. */
+@Composable
+fun DrawRepeatRows(s: AppSettings, upd: ((AppSettings) -> AppSettings) -> Unit) {
+    SwitchRow("Draw drill: next round by itself", "After each shot, wait and start the next round. No need to press Start.", s.drawRepeat) { v -> upd { it.copy(drawRepeat = v) } }
+    if (s.drawRepeat) {
+        Text("Pause before the next round: %.0f s".format(s.drawRepeatDelayMs / 1000.0))
+        Slider(value = s.drawRepeatDelayMs / 1000f, onValueChange = { v -> upd { it.copy(drawRepeatDelayMs = Math.round(v) * 1000L) } }, valueRange = 2f..30f)
+    }
+}
+
 /** SCR-18 Settings. Behaviour trade-offs (battery, precision) are user choices here. */
 @Composable
 fun SettingsScreen(onBack: () -> Unit) = Screen {
@@ -133,6 +143,8 @@ fun SettingsScreen(onBack: () -> Unit) = Screen {
             Text("Pause between strings: %.0f s".format(s.autoRepeatDelayMs / 1000.0))
             Slider(value = s.autoRepeatDelayMs / 1000f, onValueChange = { v -> upd { it.copy(autoRepeatDelayMs = v.toLong() * 1000) } }, valueRange = 2f..30f)
         }
+
+        DrawRepeatRows(s) { f -> upd(f) }
 
         SectionTitle("Feedback & display")
         SwitchRow("Vibrate on each shot", checked = s.haptics) { v -> upd { it.copy(haptics = v) } }

@@ -66,6 +66,11 @@ data class DetectorConfig(
      * body passing), it is not a shot. Real shots in all corpus clips ≤ 0.08; hand, shirt and handling ≥ 0.22.
      */
     val ringChangeFraction: Double = 0.15,
+    /** Colour motion guard (D16e): the same for the colour rise around the spot (a hand over black print). */
+    val ringColorFraction: Double = 0.35,
+    /** Busy guard (D16e): this many spots rejected as motion from [busyWindowNs] before a spot until its end: it is motion too (a shaken phone, a waving hand). */
+    val busySpots: Int = 4,
+    val busyWindowNs: Long = 300_000_000L,
     /** One laser makes one spot: more new spots than this in one frame are noise or motion, and none counts. */
     val maxNewSpotsPerFrame: Int = 2,
     /** No shots while the picture is darker than this fraction of its usual brightness (lens or target covered; a covered lens gives ≈5 %, a deep sun shadow ≈20–40 % only while it is new). */

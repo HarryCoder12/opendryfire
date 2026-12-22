@@ -34,6 +34,9 @@ data class AppSettings(
     val randomDelayMaxMs: Long = 4000,
     val autoRepeat: Boolean = false,
     val autoRepeatDelayMs: Long = 5000,
+    /** Draw drill: the next round starts by itself this long after the shot. */
+    val drawRepeat: Boolean = true,
+    val drawRepeatDelayMs: Long = 5000,
     val sound: Boolean = true,
     val preferSpeaker: Boolean = true,
     val haptics: Boolean = true,
@@ -70,6 +73,8 @@ class SettingsRepository(private val context: Context) {
         val delayMax = longPreferencesKey("random_delay_max")
         val autoRepeat = booleanPreferencesKey("auto_repeat")
         val autoRepeatDelay = longPreferencesKey("auto_repeat_delay")
+        val drawRepeat = booleanPreferencesKey("draw_repeat")
+        val drawRepeatDelay = longPreferencesKey("draw_repeat_delay")
         val sound = booleanPreferencesKey("sound")
         val preferSpeaker = booleanPreferencesKey("prefer_speaker")
         val haptics = booleanPreferencesKey("haptics")
@@ -109,6 +114,8 @@ class SettingsRepository(private val context: Context) {
             p[K.delayMax] = n.randomDelayMaxMs.coerceIn(n.randomDelayMinMs.coerceIn(0, 10_000), 15_000)
             p[K.autoRepeat] = n.autoRepeat
             p[K.autoRepeatDelay] = n.autoRepeatDelayMs.coerceIn(1000, 60_000)
+            p[K.drawRepeat] = n.drawRepeat
+            p[K.drawRepeatDelay] = n.drawRepeatDelayMs.coerceIn(1000, 60_000)
             p[K.sound] = n.sound
             p[K.preferSpeaker] = n.preferSpeaker
             p[K.haptics] = n.haptics
@@ -142,6 +149,8 @@ class SettingsRepository(private val context: Context) {
         randomDelayMaxMs = p[K.delayMax] ?: 4000,
         autoRepeat = p[K.autoRepeat] ?: false,
         autoRepeatDelayMs = p[K.autoRepeatDelay] ?: 5000,
+        drawRepeat = p[K.drawRepeat] ?: true,
+        drawRepeatDelayMs = p[K.drawRepeatDelay] ?: 5000,
         sound = p[K.sound] ?: true,
         preferSpeaker = p[K.preferSpeaker] ?: true,
         haptics = p[K.haptics] ?: true,

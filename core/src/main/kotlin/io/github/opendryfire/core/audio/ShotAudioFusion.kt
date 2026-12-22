@@ -32,6 +32,16 @@ data class FusionConfig(
      * Peak, not SNR: phone noise suppression gates silence to ~0, which makes SNR values meaningless (vid1/vid2).
      */
     val missPeakFraction: Double = 0.5,
+    /**
+     * Slide noise (D18c). A click that follows a sound at least this loud (relative to it) is one clack of a slide
+     * being pulled: no "heard, not seen" for it. Another clack this loud within [slideWindowNs] means the same.
+     */
+    val slideBefore: Double = 0.2,
+    val slideWindowNs: Long = 400_000_000L,
+    /** The same for confirming a visible shot, but more careful: the holster or a finger may sound just before a real shot. */
+    val slideBeforeConfirm: Double = 0.5,
+    /** Once learned, a click quieter than this fraction of the usual trigger click confirms nothing (voice, clothes). Real ones: 0.6–1.4. */
+    val confirmPeakFraction: Double = 0.25,
     /** Ignore clicks during our own beeps / speech and this long after (the phone speaker is louder than the gun). */
     val selfSoundGuardNs: Long = 80_000_000L,
     /**
@@ -60,6 +70,24 @@ class ShotAudioFusion(private val config: FusionConfig = FusionConfig()) {
     private val matchedPeak = ArrayDeque<Double>()
     private val recentHeard = ArrayDeque<Boolean>()
     private val selfSounds = ArrayDeque<LongRange>()
+    /** All clicks of the last seconds, also used ones, to recognise a slide being pulled. */
+    private val recentClicks = ArrayDeque<ClickEvent>()
+    private var lastShotClickNs = Long.MIN_VALUE / 2
+    private var tooQuiet = 0
+
+    /** Could this be the trigger click of a visible shot? */
+    private fun confirms(c: ClickEvent): Boolean {
+        // In fast strings the sound before a click is the previous shot.
+        val afterShot = c.timeNs - lastShotClickNs in 1..config.slideWindowNs
+        return c.before <= config.slideBeforeConfirm || afterShot
+    }
+
+    private fun loudEnough(c: ClickEvent): Boolean =
+        learnedOffsetNs == null || matchedPeak.isEmpty() || c.peak >= config.confirmPeakFraction * matchedPeak.sorted()[matchedPeak.size / 2]
+
+    /** One of several loud clacks in a row: the slide, not the trigger. */
+    private fun inSeries(c: ClickEvent): Boolean = c.before > config.slideBefore ||
+        recentClicks.any { it !== c && abs(it.timeNs - c.timeNs) <= config.slideWindowNs && it.peak >= config.slideBefore * c.peak }
 
     /** Learned audio − camera latency, null until enough matches. */
     var learnedOffsetNs: Long? = null
@@ -76,6 +104,7 @@ class ShotAudioFusion(private val config: FusionConfig = FusionConfig()) {
     fun onClick(c: ClickEvent) {
         if (selfSounds.any { c.timeNs in it }) return
         clicks += PendingClick(c)
+        recentClicks.addLast(c); while (recentClicks.size > 40) recentClicks.removeFirst()
     }
 
     /** The app's own beep/speech plays from [startNs] for [durationNs] (same timebase as clicks). */
@@ -107,12 +136,16 @@ class ShotAudioFusion(private val config: FusionConfig = FusionConfig()) {
             val w = window(s)
             if (w.last + config.clickReportDelayNs > nowNs) break
             itS.remove()
-            val inWindow = clicks.filter { !it.used && it.click.timeNs in w }
-            // Before learning the latency is unknown: take the strongest click; afterwards the one closest in time.
+            val plausible = clicks.filter { !it.used && it.click.timeNs in w && confirms(it.click) }
+            val inWindow = plausible.filter { loudEnough(it.click) }
+            // Several shots in a row with only quiet clicks: the phone was moved away, so learn the loudness again.
+            if (inWindow.isNotEmpty()) tooQuiet = 0 else if (plausible.isNotEmpty() && ++tooQuiet >= 3) { matchedPeak.clear(); tooQuiet = 0 }
+            // Before learning the latency is unknown: take the loudest click; afterwards the one closest in time.
             val best = learnedOffsetNs?.let { lo -> inWindow.minByOrNull { abs(it.click.timeNs - s.onsetNs - lo) } }
-                ?: inWindow.maxByOrNull { it.click.snr }
+                ?: inWindow.maxByOrNull { it.click.peak }
             if (best != null) {
                 best.used = true
+                lastShotClickNs = best.click.timeNs
                 val off = best.click.timeNs - s.onsetNs
                 offsets.addLast(off); if (offsets.size > 15) offsets.removeFirst()
                 matchedPeak.addLast(best.click.peak); if (matchedPeak.size > 15) matchedPeak.removeFirst()
@@ -134,9 +167,11 @@ class ShotAudioFusion(private val config: FusionConfig = FusionConfig()) {
             val claimable = shots.any { c.click.timeNs in window(it) }
             // A shot onset can only be reported after the camera sees it; allow the widest window as latency.
             val latestShotOnset = c.click.timeNs - (off?.minus(config.learnedHalfWindowNs) ?: config.initialMinOffsetNs)
-            if (claimable || nowNs < latestShotOnset + 250_000_000L) continue
+            // Also wait for the clacks that may follow (a slide being pulled).
+            val seriesKnown = c.click.timeNs + config.slideWindowNs + config.clickReportDelayNs
+            if (claimable || nowNs < max(latestShotOnset + 250_000_000L, seriesKnown)) continue
             itC.remove()
-            if (off == null) continue
+            if (off == null || matchedPeak.isEmpty() || inSeries(c.click)) continue
             val medPeak = matchedPeak.sorted()[matchedPeak.size / 2]
             if (c.click.peak >= config.missPeakFraction * medPeak) out += AudioVerdict.HeardNotSeen(c.click, c.click.timeNs - off)
         }
@@ -149,6 +184,7 @@ class ShotAudioFusion(private val config: FusionConfig = FusionConfig()) {
 
     fun reset() {
         shots.clear(); clicks.clear(); offsets.clear(); matchedPeak.clear(); recentHeard.clear(); selfSounds.clear()
+        recentClicks.clear(); lastShotClickNs = Long.MIN_VALUE / 2; tooQuiet = 0
         learnedOffsetNs = null
     }
 }

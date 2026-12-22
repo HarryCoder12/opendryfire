@@ -29,7 +29,7 @@ export JAVA_HOME=~/odf-toolchain/jdk ANDROID_HOME=~/odf-toolchain/android-sdk   
 
 | Package / file | Contents |
 |---|---|
-| `detect/ShotDetector.kt` | **The laser detector.** It works on a ROI per frame and keeps a slow luma background `bg` and V-chroma background `bgV` (a quarter of the rows is updated per frame; the scan compares each pixel with a precomputed `limit`, so call `updateLimit` whenever `bg`, `noise` or a mask changes). The threshold is local: `T = clamp(tAbs·(bg+10)/70, tAbsDark, tAbs)` and ≥ 6·noise, so dots on black paper count. The colour gate is a V rise over `bgV`. Candidates are clustered into tracks, and fragments of one dot in the same frame merge. It estimates sub-frame onset time with rolling-shutter correction and masks blinkers and static lights. It emits `DetectorEvent`s. Motion guard (D16d): a spot whose surrounding ring changed by > 15 % of its rise is a hand/sleeve, not a laser; > 2 new spots per frame are noise; nothing counts while the ROI is < 25 % of its usual brightness. |
+| `detect/ShotDetector.kt` | **The laser detector.** It works on a ROI per frame and keeps a slow luma background `bg` and V-chroma background `bgV` (a quarter of the rows is updated per frame; the scan compares each pixel with a precomputed `limit`, so call `updateLimit` whenever `bg`, `noise` or a mask changes). The threshold is local: `T = clamp(tAbs·(bg+10)/70, tAbsDark, tAbs)` and ≥ 6·noise, so dots on black paper count. The colour gate is a V rise over `bgV`. Candidates are clustered into tracks, and fragments of one dot in the same frame merge. It estimates sub-frame onset time with rolling-shutter correction and masks blinkers and static lights. It emits `DetectorEvent`s. Motion guard (D16d): a spot whose surrounding ring changed by > 15 % of its rise is a hand/sleeve, not a laser; > 2 new spots per frame are noise; nothing counts while the ROI is < 25 % of its usual brightness. D16e: the same ring test on colour (hand over black print), and a busy guard (≥ 4 rejected spots in 0.3 s). |
 | `detect/Profiles.kt` | `DetectorConfig` (all thresholds; defaults tuned on real Pixel 8a footage), `LaserProfile`, `Calibration`, `DetectorConfig.from(profile, plan, calibration)`, `.sensitive()` |
 | `detect/Profiler.kt` | `PulseProfiler` (red and green colour-gated detectors; picks the colour that sees more pulses) and `SensitivityCalibrator` (3 test shots → `Calibration`; shots on black are normalised by background) |
 | `detect/ExposurePlanner.kt` | Stream/fps choice, manual exposure/ISO plan, mains-flicker handling, `verdict()` (laser compatibility) |
@@ -38,7 +38,7 @@ export JAVA_HOME=~/odf-toolchain/jdk ANDROID_HOME=~/odf-toolchain/android-sdk   
 | `detect/AutoRegistration.kt` | Orders found points TL,TR,BR,BL as the user sees them, turns the dot spacing to match the picture, finds the bull between the dots |
 | `detect/FrameSpeed.kt` | `FrameSpeedMeter` (pictures analysed vs taken, work per picture) and `SlowCameraGuard` (warn below 70 % of the planned fps for 3 s; D2) |
 | `detect/Frames.kt` | `FrameView` interface (luma rows + V rows), `FrameMeta`, `ArrayFrame` |
-| `audio/ClickDetector.kt` | Trigger-click detector (D18): 2.5 kHz high-pass, 1 ms RMS blocks, log noise floor; onset SNR ≥ 6 and a 3× rise; decay ≤ 80 ms; high-band share ≥ 0.35 |
+| `audio/ClickDetector.kt` | Trigger-click detector (D18): 2.5 kHz high-pass, 1 ms RMS blocks, log noise floor; onset SNR ≥ 6 and a 3× rise; decay ≤ 80 ms; high-band share ≥ 0.35. `ClickEvent.before` = how loud the 0.3 s before it was (slide noise, D18c) |
 | `audio/ShotAudioFusion.kt` | Matches clicks to camera shots. It learns the audio↔camera offset (median ± MAD) and emits `AudioVerdict` (Heard / NotHeard / HeardNotSeen). It ignores the app's own beeps (`onSelfSound`). Every shot gets a verdict in onset order (`NotHeard.expected` says whether clicks are reliable yet), so the session can hold shots for D18b. |
 | `geometry/Geometry.kt` | `Homography` (DLT), `SetupQuality` (px/mm, view angle), `GroupStats` |
 | `target/` | `TargetDefinition` (drawing ops, zones, markers, sheet), `BuiltInTargets` (printed targets carry 4 solid 14 mm corner dots at fixed sheet positions; `RegistrationKind.MARKERS`), `Scoring.kt` (`Scorers.forTarget`), `TargetPlacement` (sheet mm ↔ real mm at print scale), `TargetJson` |
@@ -91,7 +91,7 @@ Resources: `res/drawable/ic_launcher_*.xml` (adaptive and monochrome launcher ic
    `video_to_odfclip.py --sensor-orientation` or ROIs and coordinates will not match (vid3 showed "0 shots" otherwise).
 6. Detector changes: run `:core:test` and `detector-cli bench`. If you have the real clips in `corpus/raw`, convert
    and `fuse` them too. Expected: vid1 5/5, vid2 5/5 (`--audio-speed 4`), vid3 6/6 (`--audio-speed 8`), vid4 shots
-   4/4 and vid4 no-shot clip 0 (`--fps 120`, `--audio-speed 4`), all heard, 0 false positives.
+   4/4 and vid4 no-shot clip 0 (`--fps 120`, `--audio-speed 4`), vid7 4/4 (60 fps, ROI 696,446,440,330 and 500,250,800,700), all heard, 0 false positives.
 7. Keep the APK small: no new heavy libraries (CameraX, OpenCV, icon packs) without a strong reason. Release ≈ 1.8 MB.
 8. Every source file starts with `// SPDX-License-Identifier: GPL-3.0-or-later`.
 9. Write user-facing texts in plain, short English. Each screen offers a way back; there are no dead ends (the smoke tests check this).
